@@ -1,0 +1,1825 @@
+basePath: /
+definitions:
+  httpapi.CollateralRequest:
+    properties:
+      amount:
+        example: "100.5"
+        type: string
+    type: object
+  httpapi.LegError:
+    properties:
+      error:
+        $ref: '#/definitions/httperror.Body'
+      status:
+        type: integer
+    type: object
+  httpapi.PartialResponse:
+    properties:
+      errors:
+        items:
+          $ref: '#/definitions/httpapi.LegError'
+        type: array
+      requestId:
+        type: string
+      results:
+        items:
+          $ref: '#/definitions/venue.OrderResult'
+        type: array
+    type: object
+  httperror.Body:
+    properties:
+      code:
+        type: string
+      message:
+        type: string
+    type: object
+  httperror.Response:
+    properties:
+      error:
+        $ref: '#/definitions/httperror.Body'
+      requestId:
+        type: string
+    type: object
+  venue.AccountState:
+    properties:
+      account:
+        type: string
+      balances:
+        items:
+          $ref: '#/definitions/venue.Balance'
+        type: array
+      equity:
+        type: string
+      marginUsed:
+        type: string
+      positions:
+        items:
+          $ref: '#/definitions/venue.Position'
+        type: array
+      time:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+      withdrawable:
+        type: string
+    type: object
+  venue.Balance:
+    properties:
+      asset:
+        type: string
+      available:
+        type: string
+      total:
+        type: string
+    type: object
+  venue.CancelOrderRequest:
+    properties:
+      account:
+        type: string
+      clientId:
+        type: string
+      orderId:
+        type: string
+      symbol:
+        type: string
+    type: object
+  venue.Candle:
+    properties:
+      close:
+        type: string
+      high:
+        type: string
+      interval:
+        type: string
+      low:
+        type: string
+      open:
+        type: string
+      start:
+        type: string
+      symbol:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+      volume:
+        type: string
+    type: object
+  venue.Fill:
+    properties:
+      fee:
+        type: string
+      orderId:
+        type: string
+      price:
+        type: string
+      side:
+        $ref: '#/definitions/venue.Side'
+      size:
+        type: string
+      symbol:
+        type: string
+      time:
+        type: string
+      tradeId:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+  venue.Level:
+    properties:
+      price:
+        type: string
+      size:
+        type: string
+    type: object
+  venue.Market:
+    properties:
+      base:
+        type: string
+      closesAt:
+        type: string
+      extra:
+        additionalProperties:
+          type: string
+        type: object
+      kind:
+        $ref: '#/definitions/venue.MarketKind'
+      liquidityUsd:
+        type: string
+        x-nullable: true
+      listedAt:
+        type: string
+        x-nullable: true
+      lotSize:
+        type: string
+      maxLeverage:
+        type: string
+      openInterestContracts:
+        type: string
+        x-nullable: true
+      openInterestUsd:
+        type: string
+        x-nullable: true
+      quote:
+        type: string
+      status:
+        enum:
+        - active
+        - reduce_only
+        - closed
+        - resolved
+        type: string
+      symbol:
+        type: string
+      tickSize:
+        type: string
+      title:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+      volume24hContracts:
+        type: string
+        x-nullable: true
+      volume24hUsd:
+        type: string
+        x-nullable: true
+    type: object
+  venue.MarketKind:
+    enum:
+    - perp
+    - spot
+    - prediction
+    type: string
+    x-enum-varnames:
+    - Perp
+    - Spot
+    - Prediction
+  venue.Name:
+    enum:
+    - world
+    - phoenix
+    - hyperliquid
+    - jupiter
+    type: string
+    x-enum-varnames:
+    - World
+    - Phoenix
+    - Hyperliquid
+    - Jupiter
+  venue.Order:
+    properties:
+      clientId:
+        type: string
+      filled:
+        type: string
+      orderId:
+        type: string
+      price:
+        type: string
+      reduceOnly:
+        type: boolean
+      side:
+        $ref: '#/definitions/venue.Side'
+      size:
+        type: string
+      status:
+        type: string
+      symbol:
+        type: string
+      tif:
+        $ref: '#/definitions/venue.TimeInForce'
+      time:
+        type: string
+      type:
+        $ref: '#/definitions/venue.OrderType'
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+  venue.OrderBook:
+    properties:
+      asks:
+        items:
+          $ref: '#/definitions/venue.Level'
+        type: array
+      bids:
+        items:
+          $ref: '#/definitions/venue.Level'
+        type: array
+      sequence:
+        type: integer
+      symbol:
+        type: string
+      time:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+  venue.OrderResult:
+    properties:
+      clientId:
+        type: string
+      filled:
+        type: string
+      filledAvg:
+        type: string
+      orderId:
+        type: string
+      status:
+        type: string
+      symbol:
+        type: string
+      txId:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+  venue.OrderType:
+    enum:
+    - limit
+    - market
+    type: string
+    x-enum-varnames:
+    - LimitOrder
+    - MarketOrder
+  venue.PlaceOrderRequest:
+    properties:
+      account:
+        type: string
+      clientId:
+        type: string
+      leverage:
+        type: string
+      price:
+        type: string
+      reduceOnly:
+        type: boolean
+      side:
+        $ref: '#/definitions/venue.Side'
+      size:
+        type: string
+      slippage:
+        type: string
+      stopLoss:
+        type: string
+      symbol:
+        type: string
+      takeProfit:
+        type: string
+      tif:
+        $ref: '#/definitions/venue.TimeInForce'
+      type:
+        $ref: '#/definitions/venue.OrderType'
+    type: object
+  venue.Position:
+    properties:
+      entryPrice:
+        type: string
+      leverage:
+        type: string
+      liquidationPrice:
+        type: string
+      margin:
+        type: string
+      markPrice:
+        type: string
+      side:
+        $ref: '#/definitions/venue.Side'
+      size:
+        type: string
+      symbol:
+        type: string
+      unrealizedPnl:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+  venue.Quote:
+    properties:
+      fee:
+        type: string
+      feeBps:
+        type: integer
+      inAmount:
+        type: string
+      outAmount:
+        type: string
+      price:
+        type: string
+      priceImpact:
+        type: string
+      side:
+        $ref: '#/definitions/venue.Side'
+      symbol:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+  venue.Side:
+    enum:
+    - buy
+    - sell
+    type: string
+    x-enum-varnames:
+    - Buy
+    - Sell
+  venue.Ticker:
+    properties:
+      bestAsk:
+        type: string
+      bestBid:
+        type: string
+      fundingRate:
+        type: string
+      index:
+        type: string
+      last:
+        type: string
+      mark:
+        type: string
+      openInterest:
+        type: string
+      symbol:
+        type: string
+      time:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+      volume24h:
+        type: string
+    type: object
+  venue.TimeInForce:
+    enum:
+    - gtc
+    - ioc
+    - alo
+    type: string
+    x-enum-varnames:
+    - GTC
+    - IOC
+    - ALO
+  venue.Trade:
+    properties:
+      id:
+        type: string
+      price:
+        type: string
+      side:
+        $ref: '#/definitions/venue.Side'
+      size:
+        type: string
+      symbol:
+        type: string
+      time:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+info:
+  contact: {}
+  description: Routes market data, account queries and order flow to World, Phoenix,
+    Hyperliquid and Jupiter behind one REST API. Every route except /healthz and /docs
+    needs a Bearer JWT; send it as "Bearer <token>" in the Authorization header.
+  title: UltraFinance Routing Service API
+  version: "1.0"
+paths:
+  /healthz:
+    get:
+      description: Liveness probe. Answers {"status":"degraded"} while the business
+        Redis is down and Postgres counts rate limits in its place. Public; rate limited
+        per client IP.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{\"status\":\"ok\"}, or {\"status\":\"degraded\"} while the
+            business Redis is down'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      summary: Health check
+      tags:
+      - health
+  /v1/{venue}/accounts/{account}:
+    get:
+      description: Returns the balances and positions of an account the caller may
+        act on.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.AccountState'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: Get account state
+      tags:
+      - accounts
+  /v1/{venue}/accounts/{account}/deposit:
+    post:
+      consumes:
+      - application/json
+      description: Converts USDC from the account's wallet and deposits it into its
+        cross-margin trader account. Requires Idempotency-Key.
+      parameters:
+      - description: Venue name
+        enum:
+        - phoenix
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: USDC amount
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.CollateralRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderResult'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      summary: Deposit collateral
+      tags:
+      - accounts
+  /v1/{venue}/accounts/{account}/fills:
+    get:
+      description: Returns the completed trades for an account the caller may act
+        on.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      - description: Number of fills, 1 to PAGE_MAX_LIMIT (default 1000); defaults
+          to PAGE_DEFAULT_LIMIT (default 100)
+        in: query
+        minimum: 1
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/venue.Fill'
+            type: array
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: List fills
+      tags:
+      - accounts
+  /v1/{venue}/accounts/{account}/orders:
+    delete:
+      description: Cancels every open order for an account the caller may act on,
+        optionally for one market only. Requires Idempotency-Key. If some cancels
+        succeed and others fail the reply is 207 with per-leg errors; if none succeed
+        the normal error status is returned.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: Only cancel orders in this market
+        in: query
+        name: symbol
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/venue.OrderResult'
+            type: array
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "207":
+          description: Some cancels failed
+          schema:
+            $ref: '#/definitions/httpapi.PartialResponse'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "409":
+          description: A request with the same Idempotency-Key is still running
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "413":
+          description: Request body too large
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: Venue rejected the order, or Idempotency-Key reused with a
+            different request
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured, or idempotency store full
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      summary: Cancel all orders
+      tags:
+      - orders
+    get:
+      description: Returns the orders still waiting to fill for an account the caller
+        may act on.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/venue.Order'
+            type: array
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: List open orders
+      tags:
+      - accounts
+  /v1/{venue}/accounts/{account}/orders/history:
+    get:
+      description: Returns past orders for an account the caller may act on.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      - description: Number of orders, 1 to PAGE_MAX_LIMIT (default 1000); defaults
+          to PAGE_DEFAULT_LIMIT (default 100)
+        in: query
+        minimum: 1
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/venue.Order'
+            type: array
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: List order history
+      tags:
+      - accounts
+  /v1/{venue}/accounts/{account}/register:
+    post:
+      description: Has the venue's onboarder create the account's cross-margin trader
+        account and grant it its trading and collateral capabilities; one that already
+        has them answers status registered. Requires Idempotency-Key.
+      parameters:
+      - description: Venue name
+        enum:
+        - phoenix
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderResult'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      summary: Register a trader account
+      tags:
+      - accounts
+  /v1/{venue}/accounts/{account}/withdraw:
+    post:
+      consumes:
+      - application/json
+      description: Withdraws free collateral from a healthy cross-margin trader account
+        and converts it to USDC in the wallet. Requires Idempotency-Key.
+      parameters:
+      - description: Venue name
+        enum:
+        - phoenix
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: USDC amount
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.CollateralRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderResult'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: Amount exceeds free collateral or the account is not healthy
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      summary: Withdraw free collateral
+      tags:
+      - accounts
+  /v1/{venue}/markets:
+    get:
+      description: 'Returns the venue''s markets sorted by symbol, with each market''s
+        status (active, reduce_only, closed or resolved; the venue''s own word is
+        in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd,
+        openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction
+        markets) and listedAt, each null when the venue does not give it. Any valid
+        user or service token may read it, so a service with only a read scope can
+        sync the catalog. Without limit the whole list is returned; with limit, at
+        most that many markets after cursor are returned and the X-Next-Cursor header
+        holds the cursor of the next page, absent on the last page.'
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Markets per page, 1 to PAGE_MAX_LIMIT (default 1000); omit for
+          the whole list
+        in: query
+        minimum: 1
+        name: limit
+        type: integer
+      - description: X-Next-Cursor from the previous page; omit for the first page
+        in: query
+        name: cursor
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Next-Cursor:
+              description: Cursor of the next page; absent on the last page
+              type: string
+          schema:
+            items:
+              $ref: '#/definitions/venue.Market'
+            type: array
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: List markets
+      tags:
+      - markets
+  /v1/{venue}/markets/{symbol}:
+    get:
+      description: Returns the details and trading rules of one market.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: 'Market symbol; URL-encode symbols containing : (for example
+          xyz%3ATSLA)'
+        in: path
+        name: symbol
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.Market'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: Get market
+      tags:
+      - markets
+  /v1/{venue}/markets/{symbol}/candles:
+    get:
+      description: Returns price history bars for a market over a time window. from
+        must be before to.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: 'Market symbol; URL-encode symbols containing : (for example
+          xyz%3ATSLA)'
+        in: path
+        name: symbol
+        required: true
+        type: string
+      - description: Candle interval, in the venue's own format (for example 1m)
+        in: query
+        name: interval
+        required: true
+        type: string
+      - description: Window start as unix seconds or RFC3339; defaults to to minus
+          CANDLE_DEFAULT_LOOKBACK (default 24h)
+        in: query
+        name: from
+        type: string
+      - description: Window end as unix seconds or RFC3339; defaults to now
+        in: query
+        name: to
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/venue.Candle'
+            type: array
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: List candles
+      tags:
+      - markets
+  /v1/{venue}/markets/{symbol}/orderbook:
+    get:
+      description: Returns the current bids and asks for a market, up to the requested
+        depth.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: 'Market symbol; URL-encode symbols containing : (for example
+          xyz%3ATSLA)'
+        in: path
+        name: symbol
+        required: true
+        type: string
+      - description: Levels per side, 1 to ORDERBOOK_MAX_DEPTH (default 500); defaults
+          to ORDERBOOK_DEFAULT_DEPTH (default 20)
+        in: query
+        minimum: 1
+        name: depth
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderBook'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: Get order book
+      tags:
+      - markets
+  /v1/{venue}/markets/{symbol}/ticker:
+    get:
+      description: Returns the latest price summary for a market.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: 'Market symbol; URL-encode symbols containing : (for example
+          xyz%3ATSLA)'
+        in: path
+        name: symbol
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.Ticker'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: Get ticker
+      tags:
+      - markets
+  /v1/{venue}/markets/{symbol}/trades:
+    get:
+      description: Returns the most recent trades for a market.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: 'Market symbol; URL-encode symbols containing : (for example
+          xyz%3ATSLA)'
+        in: path
+        name: symbol
+        required: true
+        type: string
+      - description: Number of trades, 1 to PAGE_MAX_LIMIT (default 1000); defaults
+          to PAGE_DEFAULT_LIMIT (default 100)
+        in: query
+        minimum: 1
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/venue.Trade'
+            type: array
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: List recent trades
+      tags:
+      - markets
+  /v1/{venue}/orders:
+    delete:
+      consumes:
+      - application/json
+      description: Cancels one order by orderId or clientId for an account the caller
+        may act on. Requires Idempotency-Key.
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: Order to cancel; orderId or clientId is required
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/venue.CancelOrderRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderResult'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "409":
+          description: A request with the same Idempotency-Key is still running
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "413":
+          description: Request body too large
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: Venue rejected the order, or Idempotency-Key reused with a
+            different request
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured, or idempotency store full
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      summary: Cancel an order
+      tags:
+      - orders
+    post:
+      consumes:
+      - application/json
+      description: 'Validates and submits an order. Requires Idempotency-Key; a replay
+        returns the stored response with Idempotent-Replayed: true. When clientId
+        is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key)
+        in hex. A Solana order sent but not yet confirmed returns 200 with status
+        pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT.'
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: Order to place
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/venue.PlaceOrderRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderResult'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "409":
+          description: A request with the same Idempotency-Key is still running
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "413":
+          description: Request body too large
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: Venue rejected the order, or Idempotency-Key reused with a
+            different request
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured, or idempotency store full
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      summary: Place an order
+      tags:
+      - orders
+  /v1/{venue}/quote:
+    post:
+      consumes:
+      - application/json
+      description: 'Validates an order and returns its estimated price and cost without
+        placing it. Read-only: no Idempotency-Key. The caller must be allowed to act
+        on the body account. Numeric fields are positive decimal strings matching
+        ^\d{1,20}(\.\d{1,18})?$.'
+      parameters:
+      - description: Venue name
+        enum:
+        - world
+        - phoenix
+        - hyperliquid
+        - jupiter
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Order to price
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/venue.PlaceOrderRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.Quote'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: Venue rejected the order
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: Quote an order
+      tags:
+      - orders
+  /v1/venues:
+    get:
+      description: Returns the names of the configured venues in alphabetical order.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{\"venues\": [...]}'
+          schema:
+            additionalProperties:
+              items:
+                type: string
+              type: array
+            type: object
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "429":
+          description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      summary: List venues
+      tags:
+      - venues
+securityDefinitions:
+  BearerAuth:
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

@@ -1,0 +1,9 @@
+*
+!ultrafinance-kit
+!Ultrafinance-routing-service
+**/.env
+**/.env.*
+!**/.env.example
+**/bin
+**/.git
+**/*.test

@@ -1,0 +1,960 @@
+package httpapi
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/EntrypointLabs/ultrafinance-kit/apidocs"
+	"github.com/EntrypointLabs/ultrafinance-kit/auth"
+	"github.com/EntrypointLabs/ultrafinance-kit/counter"
+	"github.com/EntrypointLabs/ultrafinance-kit/httperror"
+	"github.com/EntrypointLabs/ultrafinance-kit/logger"
+	"github.com/EntrypointLabs/ultrafinance-kit/middleware"
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+
+	"github.com/EntrypointLabs/ultrafinance-routing-service/docs"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
+)
+
+// maxDecimalLen is the longest decimal string an order field may contain.
+const maxDecimalLen = 39
+
+// decimalPattern matches a plain number with up to 20 whole digits and 18 decimal places.
+var decimalPattern = regexp.MustCompile(`^\d{1,20}(\.\d{1,18})?$`)
+
+// Config holds the time limits, page sizes and body size limit for the HTTP API.
+type Config struct {
+	RequestTimeout time.Duration
+	WriteTimeout   time.Duration
+	DefaultDepth   int
+	MaxDepth       int
+	DefaultLimit   int
+	MaxLimit       int
+	MaxBodyBytes   int64
+	CandleLookback time.Duration
+	JWKS           http.Handler
+}
+
+// API serves the HTTP routes and passes each request to the right trading venue.
+type API struct {
+	clients map[venue.Name]venue.Client
+	log     *zap.Logger
+	errors  *httperror.Mapper
+	cfg     Config
+}
+
+// New creates an API that talks to the given venues using the given settings.
+func New(clients map[venue.Name]venue.Client, log *zap.Logger, cfg Config) *API {
+	return &API{clients: clients, log: log, errors: NewErrorMapper(), cfg: cfg}
+}
+
+// Guards holds the login, rate limit and repeat-request checks placed in front of routes, and whether the rate limit
+// has lost the business Redis.
+type Guards struct {
+	Auth        gin.HandlerFunc
+	RateLimit   gin.HandlerFunc
+	Idempotency gin.HandlerFunc
+	Degraded    func() bool
+}
+
+// GuardConfig holds the settings used to build the route guards; with no rate limit store, limits are counted in this
+// process only, which config allows only for local development.
+type GuardConfig struct {
+	Audience         string
+	RateLimitRPS     float64
+	RateLimitBurst   int
+	RateLimitStore   middleware.RateLimitStore
+	IdempotencyTTL   time.Duration
+	IdempotencyStore middleware.IdempotencyStore
+	Log              *zap.Logger
+}
+
+// NewGuards builds the login, rate limit and repeat-request checks from the given settings.
+func NewGuards(v *auth.Verifier, cfg GuardConfig) Guards {
+	limits := []middleware.RateLimitOption{middleware.WithRateLimitKey(RateLimitKey)}
+	if cfg.RateLimitStore != nil {
+		log := cmp.Or(cfg.Log, zap.NewNop())
+		limits = append(limits, middleware.WithRateLimitStore(cfg.RateLimitStore, func(err error) {
+			log.Error("rate limit store unavailable; refusing requests until it returns", zap.Error(err))
+		}))
+	}
+	return Guards{
+		Auth:      auth.RequireAnyJWT(v, cfg.Audience),
+		RateLimit: middleware.RateLimit(cfg.RateLimitRPS, cfg.RateLimitBurst, limits...),
+		Idempotency: middleware.Idempotency(cfg.IdempotencyTTL,
+			middleware.WithIdempotencyStore(cfg.IdempotencyStore),
+			middleware.WithKeyScope(IdempotencyScope),
+			middleware.WithUnknownOutcomeStatuses(http.StatusAccepted),
+		),
+		Degraded: func() bool { return counter.IsDegraded(cfg.RateLimitStore) },
+	}
+}
+
+// Principal returns who is calling as issuer and subject, or an empty string if nobody is logged in.
+func Principal(c *gin.Context) string {
+	claims, ok := auth.ClaimsFrom(c)
+	if !ok {
+		return ""
+	}
+	return claims.Issuer + "|" + claims.Subject
+}
+
+// IdempotencyScope keeps each caller's repeat-request keys separate from everyone else's.
+func IdempotencyScope(c *gin.Context) string {
+	return Principal(c)
+}
+
+// RateLimitKey picks what to count requests against: the caller if logged in, otherwise their IP address.
+func RateLimitKey(c *gin.Context) string {
+	if p := Principal(c); p != "" {
+		return "principal:" + p
+	}
+	return "ip:" + c.ClientIP()
+}
+
+// Register adds the health check, the API reference pages and all versioned venue routes to the router.
+func (a *API) Register(r gin.IRouter, g Guards) {
+	r.GET(HealthPath, g.RateLimit, health(g.Degraded))
+	if a.cfg.JWKS != nil {
+		r.GET(auth.JWKSPath, g.RateLimit, gin.WrapH(a.cfg.JWKS))
+	}
+	apidocs.Register(r, docsTitle, docs.SwaggerInfo.ReadDoc(), g.RateLimit)
+	v1 := r.Group("/v1", g.Auth, g.RateLimit)
+	reads := v1.Group("", Timeout(a.cfg.RequestTimeout))
+	reads.GET("/venues", a.venues)
+	v := reads.Group("/:venue")
+	v.GET("/markets", a.markets)
+	v.GET("/markets/:symbol", a.market)
+	v.GET("/markets/:symbol/orderbook", a.orderBook)
+	v.GET("/markets/:symbol/trades", a.trades)
+	v.GET("/markets/:symbol/candles", a.candles)
+	v.GET("/markets/:symbol/ticker", a.ticker)
+	v.GET("/accounts/:account", a.accountState)
+	v.GET("/accounts/:account/orders", a.openOrders)
+	v.GET("/accounts/:account/orders/history", a.orderHistory)
+	v.GET("/accounts/:account/fills", a.fills)
+	v.POST("/quote", a.quote)
+	w := v1.Group("/:venue", g.Idempotency)
+	w.POST("/orders", a.placeOrder)
+	w.DELETE("/orders", a.cancelOrder)
+	w.DELETE("/accounts/:account/orders", a.cancelAll)
+	w.POST("/accounts/:account/register", a.registerAccount)
+	w.POST("/accounts/:account/deposit", a.deposit)
+	w.POST("/accounts/:account/withdraw", a.withdraw)
+}
+
+// health replies that the service is up, and "degraded" while the rate limit has lost the business Redis.
+// @Summary Health check
+// @Description Liveness probe. Answers {"status":"degraded"} while the business Redis is down and Postgres counts rate limits in its place. Public; rate limited per client IP.
+// @Tags health
+// @Produce json
+// @Success 200 {object} map[string]string "{\"status\":\"ok\"}, or {\"status\":\"degraded\"} while the business Redis is down"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Router /healthz [get]
+func health(degraded func() bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if degraded != nil && degraded() {
+			c.JSON(http.StatusOK, map[string]string{"status": "degraded"})
+			return
+		}
+		c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+	}
+}
+
+// statusCoder is a reply that chooses its own HTTP status code.
+type statusCoder interface {
+	StatusCode() int
+}
+
+// respond writes the result as JSON, or writes a safe error message if something failed.
+func (a *API) respond(c *gin.Context, v any, err error) {
+	if err != nil {
+		a.errors.Handle(c, a.publicError(c, err), a.log)
+		return
+	}
+	status := http.StatusOK
+	if sc, ok := v.(statusCoder); ok {
+		status = sc.StatusCode()
+	}
+	c.JSON(status, v)
+}
+
+// publicError turns an error into the status code and message that are safe to show the caller.
+func (a *API) publicError(c *gin.Context, err error) *httperror.Error {
+	if he, ok := errors.AsType[*httperror.Error](err); ok {
+		return he
+	}
+	he := a.errors.Map(err)
+	switch {
+	case he.Status == http.StatusAccepted:
+		a.log.Warn("venue outcome unknown",
+			zap.Error(err),
+			zap.String("method", c.Request.Method),
+			zap.String("route", c.FullPath()),
+			logger.RequestIDField(logger.RequestIDFromContext(c.Request.Context())),
+		)
+		return httperror.New(he.Status, he.Code, unconfirmedMessage).Wrap(err)
+	case he.Status >= http.StatusInternalServerError:
+		return he
+	default:
+		return httperror.New(he.Status, he.Code, err.Error()).Wrap(err)
+	}
+}
+
+// partial builds a reply listing which cancels worked and which failed.
+func (a *API) partial(c *gin.Context, results []venue.OrderResult, err error) PartialResponse {
+	errs := []error{err}
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		errs = joined.Unwrap()
+	}
+	legs := make([]LegError, 0, len(errs))
+	for _, e := range errs {
+		he := a.publicError(c, e)
+		msg := he.Message
+		if he.Status >= http.StatusInternalServerError {
+			a.log.Error("cancel leg failed",
+				zap.Error(e),
+				zap.Int("status", he.Status),
+				zap.String("route", c.FullPath()),
+				logger.RequestIDField(logger.RequestIDFromContext(c.Request.Context())),
+			)
+			msg = http.StatusText(he.Status)
+		}
+		legs = append(legs, LegError{Status: he.Status, Error: httperror.Body{Code: he.Code, Message: msg}})
+	}
+	return PartialResponse{Results: results, Errors: legs, RequestID: logger.RequestIDFromContext(c.Request.Context())}
+}
+
+// authorize checks that the caller is allowed to act on the given account.
+func authorize(c *gin.Context, account string) error {
+	claims, ok := auth.ClaimsFrom(c)
+	if !ok || !claims.CanActOn(account) {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+// handlerFunc is a route body that gets the chosen venue and returns a result or an error.
+type handlerFunc[T any] func(ctx context.Context, vc venue.Client, c *gin.Context) (T, error)
+
+// handle wraps a read route so it finds the venue and writes the reply.
+func handle[T any](a *API, fn handlerFunc[T]) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		serve(a, c, c.Request.Context(), fn)
+	}
+}
+
+// handleWrite wraps a write route so it keeps running with its own time limit even if the caller hangs up.
+func handleWrite[T any](a *API, fn handlerFunc[T]) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), a.cfg.WriteTimeout)
+		defer cancel()
+		serve(a, c, ctx, fn)
+	}
+}
+
+// serve finds the venue named in the path, runs the route body and writes the reply.
+func serve[T any](a *API, c *gin.Context, ctx context.Context, fn handlerFunc[T]) {
+	vc, err := a.client(c)
+	if err != nil {
+		a.respond(c, nil, err)
+		return
+	}
+	v, err := fn(ctx, vc, c)
+	a.respond(c, v, err)
+}
+
+// client returns the venue named in the URL path, or a not found error.
+func (a *API) client(c *gin.Context) (venue.Client, error) {
+	name := venue.Name(strings.ToLower(c.Param("venue")))
+	vc, ok := a.clients[name]
+	if !ok {
+		return nil, errors.Join(venue.ErrNotFound, errors.New("unknown venue "+string(name)))
+	}
+	return vc, nil
+}
+
+// venues lists the names of all venues the service can talk to, in alphabetical order.
+// @Summary List venues
+// @Description Returns the names of the configured venues in alphabetical order.
+// @Tags venues
+// @Produce json
+// @Security BearerAuth
+// @Success 200 {object} map[string][]string "{\"venues\": [...]}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/venues [get]
+func (a *API) venues(c *gin.Context) {
+	names := make([]string, 0, len(a.clients))
+	for n := range a.clients {
+		names = append(names, string(n))
+	}
+	slices.Sort(names)
+	c.JSON(http.StatusOK, map[string][]string{"venues": names})
+}
+
+// markets returns the markets listed on the venue, sorted by symbol, all at once or a page at a time.
+// @Summary List markets
+// @Description Returns the venue's markets sorted by symbol, with each market's status (active, reduce_only, closed or resolved; the venue's own word is in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd, openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction markets) and listedAt, each null when the venue does not give it. Any valid user or service token may read it, so a service with only a read scope can sync the catalog. Without limit the whole list is returned; with limit, at most that many markets after cursor are returned and the X-Next-Cursor header holds the cursor of the next page, absent on the last page.
+// @Tags markets
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param limit query int false "Markets per page, 1 to PAGE_MAX_LIMIT (default 1000); omit for the whole list" minimum(1)
+// @Param cursor query string false "X-Next-Cursor from the previous page; omit for the first page"
+// @Success 200 {array} venue.Market
+// @Header 200 {string} X-Next-Cursor "Cursor of the next page; absent on the last page"
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/markets [get]
+func (a *API) markets(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) ([]venue.Market, error) {
+		limit, err := intQuery(c, "limit", 0, a.cfg.MaxLimit)
+		if err != nil {
+			return nil, err
+		}
+		ms, err := vc.Markets(ctx)
+		if err != nil {
+			return nil, err
+		}
+		page, next := pageMarkets(ms, c.Query("cursor"), limit)
+		if next != "" {
+			c.Header(NextCursorHeader, next)
+		}
+		return page, nil
+	})(c)
+}
+
+// NextCursorHeader is the reply header that carries the cursor of the next page of markets.
+const NextCursorHeader = "X-Next-Cursor"
+
+// pageMarkets sorts markets by symbol and returns those after cursor, at most limit of them when limit is positive, with the cursor of the next page, or "" on the last page.
+func pageMarkets(ms []venue.Market, cursor string, limit int) ([]venue.Market, string) {
+	slices.SortFunc(ms, func(x, y venue.Market) int { return strings.Compare(x.Symbol, y.Symbol) })
+	if cursor != "" {
+		start, _ := slices.BinarySearchFunc(ms, cursor, func(m venue.Market, s string) int { return strings.Compare(m.Symbol, s) })
+		if start < len(ms) && ms[start].Symbol == cursor {
+			start++
+		}
+		ms = ms[start:]
+	}
+	if limit <= 0 || len(ms) <= limit {
+		return ms, ""
+	}
+	return ms[:limit], ms[limit-1].Symbol
+}
+
+// market returns the details of one market by its symbol.
+// @Summary Get market
+// @Description Returns the details and trading rules of one market.
+// @Tags markets
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
+// @Success 200 {object} venue.Market
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/markets/{symbol} [get]
+func (a *API) market(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.Market, error) {
+		sym, err := pathParam(c, "symbol")
+		if err != nil {
+			return venue.Market{}, err
+		}
+		return vc.Market(ctx, sym)
+	})(c)
+}
+
+// orderBook returns the current buy and sell prices for a market, up to the requested depth.
+// @Summary Get order book
+// @Description Returns the current bids and asks for a market, up to the requested depth.
+// @Tags markets
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
+// @Param depth query int false "Levels per side, 1 to ORDERBOOK_MAX_DEPTH (default 500); defaults to ORDERBOOK_DEFAULT_DEPTH (default 20)" minimum(1)
+// @Success 200 {object} venue.OrderBook
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/markets/{symbol}/orderbook [get]
+func (a *API) orderBook(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.OrderBook, error) {
+		sym, err := pathParam(c, "symbol")
+		if err != nil {
+			return venue.OrderBook{}, err
+		}
+		depth, err := intQuery(c, "depth", a.cfg.DefaultDepth, a.cfg.MaxDepth)
+		if err != nil {
+			return venue.OrderBook{}, err
+		}
+		return vc.OrderBook(ctx, sym, depth)
+	})(c)
+}
+
+// trades returns the most recent trades for a market.
+// @Summary List recent trades
+// @Description Returns the most recent trades for a market.
+// @Tags markets
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
+// @Param limit query int false "Number of trades, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
+// @Success 200 {array} venue.Trade
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/markets/{symbol}/trades [get]
+func (a *API) trades(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) ([]venue.Trade, error) {
+		sym, err := pathParam(c, "symbol")
+		if err != nil {
+			return nil, err
+		}
+		limit, err := intQuery(c, "limit", a.cfg.DefaultLimit, a.cfg.MaxLimit)
+		if err != nil {
+			return nil, err
+		}
+		return vc.Trades(ctx, sym, limit)
+	})(c)
+}
+
+// candles returns price history bars for a market over a time window.
+// @Summary List candles
+// @Description Returns price history bars for a market over a time window. from must be before to.
+// @Tags markets
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
+// @Param interval query string true "Candle interval, in the venue's own format (for example 1m)"
+// @Param from query string false "Window start as unix seconds or RFC3339; defaults to to minus CANDLE_DEFAULT_LOOKBACK (default 24h)"
+// @Param to query string false "Window end as unix seconds or RFC3339; defaults to now"
+// @Success 200 {array} venue.Candle
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/markets/{symbol}/candles [get]
+func (a *API) candles(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) ([]venue.Candle, error) {
+		sym, err := pathParam(c, "symbol")
+		if err != nil {
+			return nil, err
+		}
+		interval := c.Query("interval")
+		if interval == "" {
+			return nil, httperror.BadRequest("interval is required")
+		}
+		to, err := timeQuery(c.Query("to"), time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		from, err := timeQuery(c.Query("from"), to.Add(-a.cfg.CandleLookback))
+		if err != nil {
+			return nil, err
+		}
+		if !from.Before(to) {
+			return nil, httperror.BadRequest("from must be before to")
+		}
+		return vc.Candles(ctx, venue.CandleRequest{Symbol: sym, Interval: interval, From: from, To: to})
+	})(c)
+}
+
+// ticker returns the latest price summary for a market.
+// @Summary Get ticker
+// @Description Returns the latest price summary for a market.
+// @Tags markets
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
+// @Success 200 {object} venue.Ticker
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/markets/{symbol}/ticker [get]
+func (a *API) ticker(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.Ticker, error) {
+		sym, err := pathParam(c, "symbol")
+		if err != nil {
+			return venue.Ticker{}, err
+		}
+		return vc.Ticker(ctx, sym)
+	})(c)
+}
+
+// accountState returns the balances and positions of an account the caller may access.
+// @Summary Get account state
+// @Description Returns the balances and positions of an account the caller may act on.
+// @Tags accounts
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param account path string true "Account (wallet address) the caller is allowed to act on"
+// @Success 200 {object} venue.AccountState
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/accounts/{account} [get]
+func (a *API) accountState(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.AccountState, error) {
+		acct, err := accountParam(c)
+		if err != nil {
+			return venue.AccountState{}, err
+		}
+		return vc.AccountState(ctx, acct)
+	})(c)
+}
+
+// openOrders returns the orders still waiting to fill for an account.
+// @Summary List open orders
+// @Description Returns the orders still waiting to fill for an account the caller may act on.
+// @Tags accounts
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param account path string true "Account (wallet address) the caller is allowed to act on"
+// @Success 200 {array} venue.Order
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/accounts/{account}/orders [get]
+func (a *API) openOrders(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) ([]venue.Order, error) {
+		acct, err := accountParam(c)
+		if err != nil {
+			return nil, err
+		}
+		return vc.OpenOrders(ctx, acct)
+	})(c)
+}
+
+// orderHistory returns past orders for an account.
+// @Summary List order history
+// @Description Returns past orders for an account the caller may act on.
+// @Tags accounts
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param account path string true "Account (wallet address) the caller is allowed to act on"
+// @Param limit query int false "Number of orders, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
+// @Success 200 {array} venue.Order
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/accounts/{account}/orders/history [get]
+func (a *API) orderHistory(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) ([]venue.Order, error) {
+		acct, limit, err := a.accountAndLimit(c)
+		if err != nil {
+			return nil, err
+		}
+		return vc.OrderHistory(ctx, acct, limit)
+	})(c)
+}
+
+// fills returns the completed trades for an account.
+// @Summary List fills
+// @Description Returns the completed trades for an account the caller may act on.
+// @Tags accounts
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param account path string true "Account (wallet address) the caller is allowed to act on"
+// @Param limit query int false "Number of fills, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
+// @Success 200 {array} venue.Fill
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/accounts/{account}/fills [get]
+func (a *API) fills(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) ([]venue.Fill, error) {
+		acct, limit, err := a.accountAndLimit(c)
+		if err != nil {
+			return nil, err
+		}
+		return vc.Fills(ctx, acct, limit)
+	})(c)
+}
+
+// quote checks an order and returns what it would cost without placing it.
+// @Summary Quote an order
+// @Description Validates an order and returns its estimated price and cost without placing it. Read-only: no Idempotency-Key. The caller must be allowed to act on the body account. Numeric fields are positive decimal strings matching ^\d{1,20}(\.\d{1,18})?$.
+// @Tags orders
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param request body venue.PlaceOrderRequest true "Order to price"
+// @Success 200 {object} venue.Quote
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 422 {object} httperror.Response "Venue rejected the order"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 504 "Request timed out (empty body)"
+// @Router /v1/{venue}/quote [post]
+func (a *API) quote(c *gin.Context) {
+	handle(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.Quote, error) {
+		req, err := a.decodeOrder(c)
+		if err != nil {
+			return venue.Quote{}, err
+		}
+		return vc.Quote(ctx, req)
+	})(c)
+}
+
+// placeOrder checks and sends a new order, using the request key as the order ID when none is given.
+// @Summary Place an order
+// @Description Validates and submits an order. Requires Idempotency-Key; a replay returns the stored response with Idempotent-Replayed: true. When clientId is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key) in hex. A Solana order sent but not yet confirmed returns 200 with status pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT.
+// @Tags orders
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
+// @Param request body venue.PlaceOrderRequest true "Order to place"
+// @Success 200 {object} venue.OrderResult
+// @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
+// @Failure 413 {object} httperror.Response "Request body too large"
+// @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full"
+// @Router /v1/{venue}/orders [post]
+func (a *API) placeOrder(c *gin.Context) {
+	handleWrite(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.OrderResult, error) {
+		req, err := a.decodeOrder(c)
+		if err != nil {
+			return venue.OrderResult{}, err
+		}
+		if req.ClientID == "" {
+			req.ClientID = ClientIDFromKey(c.GetHeader(middleware.IdempotencyKeyHeader))
+		}
+		return vc.PlaceOrder(ctx, req)
+	})(c)
+}
+
+// cancelOrder cancels one order for an account the caller may access.
+// @Summary Cancel an order
+// @Description Cancels one order by orderId or clientId for an account the caller may act on. Requires Idempotency-Key.
+// @Tags orders
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
+// @Param request body venue.CancelOrderRequest true "Order to cancel; orderId or clientId is required"
+// @Success 200 {object} venue.OrderResult
+// @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
+// @Failure 413 {object} httperror.Response "Request body too large"
+// @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full"
+// @Router /v1/{venue}/orders [delete]
+func (a *API) cancelOrder(c *gin.Context) {
+	handleWrite(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.OrderResult, error) {
+		var req venue.CancelOrderRequest
+		if err := a.decodeBody(c, &req); err != nil {
+			return venue.OrderResult{}, err
+		}
+		if err := validateCancel(req); err != nil {
+			return venue.OrderResult{}, err
+		}
+		if err := authorize(c, req.Account); err != nil {
+			return venue.OrderResult{}, err
+		}
+		return vc.CancelOrder(ctx, req)
+	})(c)
+}
+
+// cancelAll cancels every open order for an account, optionally for one market only.
+// @Summary Cancel all orders
+// @Description Cancels every open order for an account the caller may act on, optionally for one market only. Requires Idempotency-Key. If some cancels succeed and others fail the reply is 207 with per-leg errors; if none succeed the normal error status is returned.
+// @Tags orders
+// @Produce json
+// @Security BearerAuth
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param account path string true "Account (wallet address) the caller is allowed to act on"
+// @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
+// @Param symbol query string false "Only cancel orders in this market"
+// @Success 200 {array} venue.OrderResult
+// @Success 207 {object} PartialResponse "Some cancels failed"
+// @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
+// @Failure 400 {object} httperror.Response "Invalid input"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 404 {object} httperror.Response "Venue, market or order not found"
+// @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
+// @Failure 413 {object} httperror.Response "Request body too large"
+// @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 500 {object} httperror.Response "Internal error"
+// @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
+// @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full"
+// @Router /v1/{venue}/accounts/{account}/orders [delete]
+func (a *API) cancelAll(c *gin.Context) {
+	handleWrite(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (any, error) {
+		acct, err := accountParam(c)
+		if err != nil {
+			return nil, err
+		}
+		results, err := vc.CancelAll(ctx, acct, strings.TrimSpace(c.Query("symbol")))
+		if err != nil && len(results) > 0 {
+			return a.partial(c, results, err), nil
+		}
+		return results, err
+	})(c)
+}
+
+// ClientIDFromKey turns a request key into a fixed order ID so retries reuse the same ID.
+func ClientIDFromKey(key string) string {
+	if key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "0x" + hex.EncodeToString(sum[:16])
+}
+
+// pathParam reads and cleans a value from the URL path, rejecting empty or overly long values.
+func pathParam(c *gin.Context, name string) (string, error) {
+	v, err := url.PathUnescape(c.Param(name))
+	if err != nil {
+		return "", httperror.BadRequest("invalid " + name)
+	}
+	v = strings.TrimSpace(v)
+	if v == "" || len(v) > 256 {
+		return "", httperror.BadRequest(name + " is required")
+	}
+	return v, nil
+}
+
+// accountParam reads the account from the URL path and checks the caller may access it.
+func accountParam(c *gin.Context) (string, error) {
+	acct, err := pathParam(c, "account")
+	if err != nil {
+		return "", err
+	}
+	return acct, authorize(c, acct)
+}
+
+// intQuery reads a whole number from the query string, using a default and enforcing a maximum.
+func intQuery(c *gin.Context, name string, def, max int) (int, error) {
+	raw := c.Query(name)
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 || n > max {
+		return 0, httperror.BadRequest(name + " must be an integer between 1 and " + strconv.Itoa(max))
+	}
+	return n, nil
+}
+
+// accountAndLimit reads the account from the path and the result limit from the query string.
+func (a *API) accountAndLimit(c *gin.Context) (string, int, error) {
+	acct, err := accountParam(c)
+	if err != nil {
+		return "", 0, err
+	}
+	limit, err := intQuery(c, "limit", a.cfg.DefaultLimit, a.cfg.MaxLimit)
+	return acct, limit, err
+}
+
+// timeQuery reads a time given as unix seconds or a date string, or returns the default if empty.
+func timeQuery(raw string, def time.Time) (time.Time, error) {
+	if raw == "" {
+		return def, nil
+	}
+	if sec, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return time.Unix(sec, 0).UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, httperror.BadRequest("time must be unix seconds or RFC3339: " + raw)
+	}
+	return t.UTC(), nil
+}
+
+// decodeBody reads the JSON request body into v, rejecting unknown fields and oversized bodies.
+func (a *API) decodeBody(c *gin.Context, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, c.Request.Body, a.cfg.MaxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return httperror.BadRequest("invalid JSON body: " + err.Error())
+	}
+	return nil
+}
+
+// decodeOrder reads an order from the request body, checks it and checks the caller owns the account.
+func (a *API) decodeOrder(c *gin.Context) (venue.PlaceOrderRequest, error) {
+	var req venue.PlaceOrderRequest
+	if err := a.decodeBody(c, &req); err != nil {
+		return req, err
+	}
+	if err := validateOrder(req); err != nil {
+		return req, err
+	}
+	return req, authorize(c, req.Account)
+}
+
+// validateOrder checks that an order has all required fields and sensible values.
+func validateOrder(req venue.PlaceOrderRequest) error {
+	if req.Account == "" || req.Symbol == "" {
+		return httperror.BadRequest("account and symbol are required")
+	}
+	if req.Side != venue.Buy && req.Side != venue.Sell {
+		return httperror.BadRequest("side must be buy or sell")
+	}
+	switch req.Type {
+	case venue.LimitOrder:
+		if !positiveDecimal(req.Price) {
+			return httperror.BadRequest("limit orders require a positive decimal price")
+		}
+	case venue.MarketOrder:
+		if req.Price != "" && !positiveDecimal(req.Price) {
+			return httperror.BadRequest("price must be a positive decimal")
+		}
+	default:
+		return httperror.BadRequest("type must be limit or market")
+	}
+	if !positiveDecimal(req.Size) {
+		return httperror.BadRequest("size must be a positive decimal")
+	}
+	switch req.TIF {
+	case "", venue.GTC, venue.IOC, venue.ALO:
+	default:
+		return httperror.BadRequest("tif must be gtc, ioc or alo")
+	}
+	for name, v := range map[string]string{"leverage": req.Leverage, "slippage": req.Slippage, "takeProfit": req.TakeProfit, "stopLoss": req.StopLoss} {
+		if v != "" && !positiveDecimal(v) {
+			return httperror.BadRequest(name + " must be a positive decimal")
+		}
+	}
+	return nil
+}
+
+// validateCancel checks that a cancel request names an account, a market and an order.
+func validateCancel(req venue.CancelOrderRequest) error {
+	if req.Account == "" || req.Symbol == "" {
+		return httperror.BadRequest("account and symbol are required")
+	}
+	if req.OrderID == "" && req.ClientID == "" {
+		return httperror.BadRequest("orderId or clientId is required")
+	}
+	return nil
+}
+
+// positiveDecimal reports whether s is a plain number greater than zero.
+func positiveDecimal(s string) bool {
+	if len(s) > maxDecimalLen || !decimalPattern.MatchString(s) {
+		return false
+	}
+	v, ok := new(big.Rat).SetString(s)
+	return ok && v.Sign() > 0
+}

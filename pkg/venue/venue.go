@@ -1,0 +1,313 @@
+package venue
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Name identifies a trading venue.
+type Name string
+
+// These are the names of the supported trading venues.
+const (
+	World       Name = "world"
+	Phoenix     Name = "phoenix"
+	Hyperliquid Name = "hyperliquid"
+	Jupiter     Name = "jupiter"
+)
+
+// Side says whether an order or trade is buying or selling.
+type Side string
+
+// These are the two sides of a trade: buy and sell.
+const (
+	Buy  Side = "buy"
+	Sell Side = "sell"
+)
+
+// OrderType says whether an order has a set price or takes the current market price.
+type OrderType string
+
+// These are the supported order types: limit and market.
+const (
+	LimitOrder  OrderType = "limit"
+	MarketOrder OrderType = "market"
+)
+
+// TimeInForce says how long an order stays open before it is cancelled.
+type TimeInForce string
+
+// These say how long an order stays open: until cancelled, fill now or cancel, or only add to the book.
+const (
+	GTC TimeInForce = "gtc"
+	IOC TimeInForce = "ioc"
+	ALO TimeInForce = "alo"
+)
+
+// These are the possible states an order can be in.
+const (
+	StatusFilled    = "filled"
+	StatusOpen      = "open"
+	StatusPending   = "pending"
+	StatusCancelled = "cancelled"
+	StatusRejected  = "rejected"
+)
+
+// MarketKind says what kind of market this is: perpetual, spot or prediction.
+type MarketKind string
+
+// These are the supported kinds of market.
+const (
+	Perp       MarketKind = "perp"
+	Spot       MarketKind = "spot"
+	Prediction MarketKind = "prediction"
+)
+
+var (
+	ErrUnsupported   = errors.New("venue: operation unsupported")
+	ErrNotFound      = errors.New("venue: not found")
+	ErrInvalidOrder  = errors.New("venue: invalid order")
+	ErrUpstream      = errors.New("venue: upstream error")
+	ErrNotConfigured = errors.New("venue: not configured")
+	ErrUnconfirmed   = errors.New("venue: submitted, outcome unknown")
+	ErrRejected      = errors.New("venue: rejected by venue")
+)
+
+// Market describes one tradable market, its trading rules, its status and how busy it is. Status is always one of active, reduce_only, closed or resolved, with the venue's own word in extra.venueStatus. Volume24hUSD, LiquidityUSD, OpenInterestUSD and ListedAt are null when the venue does not give them, and extra.usdEstimated is "true" when the dollar figures are estimated from contracts at a mid price rather than given by the venue; Volume24hContracts and OpenInterestContracts are prediction market figures counted in contracts and null elsewhere.
+type Market struct {
+	Venue                 Name              `json:"venue"`
+	Symbol                string            `json:"symbol"`
+	Base                  string            `json:"base"`
+	Quote                 string            `json:"quote"`
+	Kind                  MarketKind        `json:"kind"`
+	TickSize              string            `json:"tickSize,omitempty"`
+	LotSize               string            `json:"lotSize,omitempty"`
+	MaxLeverage           string            `json:"maxLeverage,omitempty"`
+	Status                string            `json:"status" enums:"active,reduce_only,closed,resolved"`
+	Title                 string            `json:"title,omitempty"`
+	ClosesAt              *time.Time        `json:"closesAt,omitempty"`
+	Volume24hUSD          *string           `json:"volume24hUsd" swaggertype:"string" extensions:"x-nullable"`
+	LiquidityUSD          *string           `json:"liquidityUsd" swaggertype:"string" extensions:"x-nullable"`
+	OpenInterestUSD       *string           `json:"openInterestUsd" swaggertype:"string" extensions:"x-nullable"`
+	Volume24hContracts    *string           `json:"volume24hContracts" swaggertype:"string" extensions:"x-nullable"`
+	OpenInterestContracts *string           `json:"openInterestContracts" swaggertype:"string" extensions:"x-nullable"`
+	ListedAt              *time.Time        `json:"listedAt" extensions:"x-nullable"`
+	Extra                 map[string]string `json:"extra,omitempty"`
+}
+
+// Level is one price and the total size available at that price.
+type Level struct {
+	Price string `json:"price"`
+	Size  string `json:"size"`
+}
+
+// OrderBook lists the current buy and sell offers for a market.
+type OrderBook struct {
+	Venue    Name      `json:"venue"`
+	Symbol   string    `json:"symbol"`
+	Bids     []Level   `json:"bids"`
+	Asks     []Level   `json:"asks"`
+	Sequence uint64    `json:"sequence,omitempty"`
+	Time     time.Time `json:"time"`
+}
+
+// Trade is one completed trade in a market.
+type Trade struct {
+	Venue  Name      `json:"venue"`
+	Symbol string    `json:"symbol"`
+	ID     string    `json:"id,omitempty"`
+	Side   Side      `json:"side"`
+	Price  string    `json:"price"`
+	Size   string    `json:"size"`
+	Time   time.Time `json:"time"`
+}
+
+// Candle summarises prices and volume for a market over one time interval.
+type Candle struct {
+	Venue    Name      `json:"venue"`
+	Symbol   string    `json:"symbol"`
+	Interval string    `json:"interval"`
+	Open     string    `json:"open"`
+	High     string    `json:"high"`
+	Low      string    `json:"low"`
+	Close    string    `json:"close"`
+	Volume   string    `json:"volume"`
+	Start    time.Time `json:"start"`
+}
+
+// CandleRequest asks for price history of a market over a time range at a given interval.
+type CandleRequest struct {
+	Symbol   string
+	Interval string
+	From     time.Time
+	To       time.Time
+}
+
+// Ticker is a quick snapshot of a market's latest prices and activity.
+type Ticker struct {
+	Venue        Name      `json:"venue"`
+	Symbol       string    `json:"symbol"`
+	Last         string    `json:"last,omitempty"`
+	Mark         string    `json:"mark,omitempty"`
+	Index        string    `json:"index,omitempty"`
+	BestBid      string    `json:"bestBid,omitempty"`
+	BestAsk      string    `json:"bestAsk,omitempty"`
+	Volume24h    string    `json:"volume24h,omitempty"`
+	OpenInterest string    `json:"openInterest,omitempty"`
+	FundingRate  string    `json:"fundingRate,omitempty"`
+	Time         time.Time `json:"time"`
+}
+
+// Position is an account's current holding in a market.
+type Position struct {
+	Venue            Name   `json:"venue"`
+	Symbol           string `json:"symbol"`
+	Side             Side   `json:"side"`
+	Size             string `json:"size"`
+	EntryPrice       string `json:"entryPrice,omitempty"`
+	MarkPrice        string `json:"markPrice,omitempty"`
+	LiquidationPrice string `json:"liquidationPrice,omitempty"`
+	Leverage         string `json:"leverage,omitempty"`
+	UnrealizedPnl    string `json:"unrealizedPnl,omitempty"`
+	Margin           string `json:"margin,omitempty"`
+}
+
+// Balance is how much of one asset an account holds and can use.
+type Balance struct {
+	Asset     string `json:"asset"`
+	Total     string `json:"total"`
+	Available string `json:"available"`
+}
+
+// AccountState is a snapshot of an account's value, balances and positions.
+type AccountState struct {
+	Venue        Name       `json:"venue"`
+	Account      string     `json:"account"`
+	Equity       string     `json:"equity,omitempty"`
+	MarginUsed   string     `json:"marginUsed,omitempty"`
+	Withdrawable string     `json:"withdrawable,omitempty"`
+	Balances     []Balance  `json:"balances"`
+	Positions    []Position `json:"positions"`
+	Time         time.Time  `json:"time"`
+}
+
+// Order is an order on a venue and its current status.
+type Order struct {
+	Venue      Name        `json:"venue"`
+	Symbol     string      `json:"symbol"`
+	OrderID    string      `json:"orderId"`
+	ClientID   string      `json:"clientId,omitempty"`
+	Side       Side        `json:"side"`
+	Type       OrderType   `json:"type"`
+	Price      string      `json:"price,omitempty"`
+	Size       string      `json:"size"`
+	Filled     string      `json:"filled,omitempty"`
+	Status     string      `json:"status"`
+	ReduceOnly bool        `json:"reduceOnly,omitempty"`
+	TIF        TimeInForce `json:"tif,omitempty"`
+	Time       time.Time   `json:"time"`
+}
+
+// Fill is one completed trade that filled part or all of an order.
+type Fill struct {
+	Venue   Name      `json:"venue"`
+	Symbol  string    `json:"symbol"`
+	OrderID string    `json:"orderId,omitempty"`
+	TradeID string    `json:"tradeId,omitempty"`
+	Side    Side      `json:"side"`
+	Price   string    `json:"price"`
+	Size    string    `json:"size"`
+	Fee     string    `json:"fee,omitempty"`
+	Time    time.Time `json:"time"`
+}
+
+// PlaceOrderRequest describes an order to place or price.
+type PlaceOrderRequest struct {
+	Account    string      `json:"account"`
+	Symbol     string      `json:"symbol"`
+	Side       Side        `json:"side"`
+	Type       OrderType   `json:"type"`
+	Size       string      `json:"size"`
+	Price      string      `json:"price,omitempty"`
+	ReduceOnly bool        `json:"reduceOnly,omitempty"`
+	TIF        TimeInForce `json:"tif,omitempty"`
+	Leverage   string      `json:"leverage,omitempty"`
+	Slippage   string      `json:"slippage,omitempty"`
+	TakeProfit string      `json:"takeProfit,omitempty"`
+	StopLoss   string      `json:"stopLoss,omitempty"`
+	ClientID   string      `json:"clientId,omitempty"`
+}
+
+// CancelOrderRequest identifies an order to cancel.
+type CancelOrderRequest struct {
+	Account  string `json:"account"`
+	Symbol   string `json:"symbol"`
+	OrderID  string `json:"orderId,omitempty"`
+	ClientID string `json:"clientId,omitempty"`
+}
+
+// OrderResult reports what happened after placing or cancelling an order.
+type OrderResult struct {
+	Venue     Name   `json:"venue"`
+	Symbol    string `json:"symbol"`
+	OrderID   string `json:"orderId,omitempty"`
+	ClientID  string `json:"clientId,omitempty"`
+	Status    string `json:"status"`
+	TxID      string `json:"txId,omitempty"`
+	FilledAvg string `json:"filledAvg,omitempty"`
+	Filled    string `json:"filled,omitempty"`
+}
+
+// Quote is the estimated price and cost of an order before it is placed; Fee and FeeBps are the platform fee it carries.
+type Quote struct {
+	Venue       Name   `json:"venue"`
+	Symbol      string `json:"symbol"`
+	Side        Side   `json:"side"`
+	InAmount    string `json:"inAmount"`
+	OutAmount   string `json:"outAmount"`
+	Price       string `json:"price"`
+	PriceImpact string `json:"priceImpact,omitempty"`
+	Fee         string `json:"fee,omitempty"`
+	FeeBps      int    `json:"feeBps,omitempty"`
+}
+
+// PlatformFee is the platform fee a Jupiter-style quote reply says it charges: the raw amount and its basis points.
+type PlatformFee struct {
+	Amount Num `json:"amount"`
+	FeeBps Num `json:"feeBps"`
+}
+
+// MarketData is what a venue offers for reading markets, prices and history.
+type MarketData interface {
+	Markets(ctx context.Context) ([]Market, error)
+	Market(ctx context.Context, symbol string) (Market, error)
+	OrderBook(ctx context.Context, symbol string, depth int) (OrderBook, error)
+	Trades(ctx context.Context, symbol string, limit int) ([]Trade, error)
+	Candles(ctx context.Context, req CandleRequest) ([]Candle, error)
+	Ticker(ctx context.Context, symbol string) (Ticker, error)
+}
+
+// Account is what a venue offers for reading an account's balances, orders and fills.
+type Account interface {
+	AccountState(ctx context.Context, account string) (AccountState, error)
+	OpenOrders(ctx context.Context, account string) ([]Order, error)
+	OrderHistory(ctx context.Context, account string, limit int) ([]Order, error)
+	Fills(ctx context.Context, account string, limit int) ([]Fill, error)
+}
+
+// Trading is what a venue offers for pricing, placing and cancelling orders.
+type Trading interface {
+	Quote(ctx context.Context, req PlaceOrderRequest) (Quote, error)
+	PlaceOrder(ctx context.Context, req PlaceOrderRequest) (OrderResult, error)
+	CancelOrder(ctx context.Context, req CancelOrderRequest) (OrderResult, error)
+	CancelAll(ctx context.Context, account, symbol string) ([]OrderResult, error)
+}
+
+// Client is a full connection to one venue covering market data, accounts and trading.
+type Client interface {
+	Name() Name
+	MarketData
+	Account
+	Trading
+}

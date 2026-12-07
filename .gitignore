@@ -1,0 +1,6 @@
+# Local secrets and built binaries.
+.env
+bin/
+/routing
+*.test
+*.out

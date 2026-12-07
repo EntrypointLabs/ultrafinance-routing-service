@@ -1,0 +1,1196 @@
+package httpapi_test
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/EntrypointLabs/ultrafinance-kit/auth"
+	"github.com/EntrypointLabs/ultrafinance-kit/httperror"
+	"github.com/EntrypointLabs/ultrafinance-kit/logger"
+	"github.com/EntrypointLabs/ultrafinance-kit/middleware"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/config"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/httpapi"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
+)
+
+// Test names for the token audience, the user issuer and the trusted and untrusted services.
+const (
+	testAudience   = "ultrafinance-routing-service"
+	userIssuer     = "https://auth.example"
+	trustedService = "trusted-svc"
+	untrustedSvc   = "untrusted-svc"
+)
+
+// TestMain puts the web framework in test mode before running the tests.
+func TestMain(m *testing.M) {
+	gin.SetMode(gin.TestMode)
+	m.Run()
+}
+
+// authFixture holds token signers for test users and services, plus the verifier that checks them.
+type authFixture struct {
+	users     *auth.Signer
+	otherAud  *auth.Signer
+	trusted   *auth.Signer
+	untrusted *auth.Signer
+	verifier  *auth.Verifier
+}
+
+// newSeed returns a random signing key seed encoded as base64.
+func newSeed(t *testing.T) string {
+	t.Helper()
+	seed := make([]byte, 32)
+	_, err := rand.Read(seed)
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(seed)
+}
+
+// serveJWKS starts a test server that publishes the signer's public keys and returns its URL.
+func serveJWKS(t *testing.T, s *auth.Signer) string {
+	t.Helper()
+	srv := httptest.NewServer(s.JWKSHandler())
+	t.Cleanup(srv.Close)
+	return srv.URL + auth.JWKSPath
+}
+
+// newAuthFixture creates test signers, publishes their keys and builds a verifier that trusts them.
+func newAuthFixture(t *testing.T) *authFixture {
+	t.Helper()
+	userSeed := newSeed(t)
+	users, err := auth.NewSigner("auth", userSeed, "user-1", auth.WithUserTokens(userIssuer, time.Hour, testAudience))
+	require.NoError(t, err)
+	otherAud, err := auth.NewSigner("auth", userSeed, "user-1", auth.WithUserTokens(userIssuer, time.Hour, "some-other-service"))
+	require.NoError(t, err)
+	trusted, err := auth.NewSigner(trustedService, newSeed(t), "trusted-1")
+	require.NoError(t, err)
+	untrusted, err := auth.NewSigner(untrustedSvc, newSeed(t), "untrusted-1")
+	require.NoError(t, err)
+
+	cfg := config.Auth{
+		Audience:    testAudience,
+		UserIssuer:  userIssuer,
+		UserJWKSURL: serveJWKS(t, users),
+		ServiceIssuers: map[string]string{
+			trustedService: serveJWKS(t, trusted),
+			untrustedSvc:   serveJWKS(t, untrusted),
+		},
+		TrustedServiceIssuers: []string{trustedService},
+	}
+	require.NoError(t, cfg.Validate())
+	fetcher, err := auth.NewJWKSFetcher(cfg.Issuers()...)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, fetcher.Close()) })
+	require.NoError(t, fetcher.FetchOnStartup(context.Background()))
+	return &authFixture{
+		users:     users,
+		otherAud:  otherAud,
+		trusted:   trusted,
+		untrusted: untrusted,
+		verifier:  auth.NewVerifier(fetcher, auth.WithClockSkew(time.Second)),
+	}
+}
+
+// userToken creates a login token for a user who owns the given wallets.
+func (f *authFixture) userToken(t *testing.T, subject string, wallets ...string) string {
+	t.Helper()
+	tok, err := f.users.UserToken(subject, wallets)
+	require.NoError(t, err)
+	return tok
+}
+
+// serviceToken creates a login token for a backend service.
+func serviceToken(t *testing.T, s *auth.Signer) string {
+	t.Helper()
+	tok, err := s.ServiceToken(testAudience)
+	require.NoError(t, err)
+	return tok
+}
+
+// serverOpts holds optional settings for a test server.
+type serverOpts struct {
+	cfg   httpapi.Config
+	store middleware.IdempotencyStore
+	rates middleware.RateLimitStore
+	log   *zap.Logger
+	rps   float64
+	burst int
+}
+
+// testServer is a running test API server with its login fixture and default token.
+type testServer struct {
+	*httptest.Server
+	auth  *authFixture
+	token string
+}
+
+// newServer starts a test API server with default settings.
+func newServer(t *testing.T, fc *fakeClient) *testServer {
+	t.Helper()
+	return newServerWith(t, fc, serverOpts{})
+}
+
+// newServerWith starts a test API server backed by the fake venue, filling in any missing settings.
+func newServerWith(t *testing.T, fc *fakeClient, o serverOpts) *testServer {
+	t.Helper()
+	o.log = cmp.Or(o.log, zap.NewNop())
+	engine, err := httpapi.NewEngine(o.log, httpapi.EngineConfig{GzipThreshold: middleware.DefaultGzipThreshold})
+	require.NoError(t, err)
+	if o.store == nil {
+		o.store = middleware.NewMemoryIdempotencyStore(1000)
+	}
+	o.cfg.RequestTimeout = cmp.Or(o.cfg.RequestTimeout, time.Minute)
+	o.cfg.WriteTimeout = cmp.Or(o.cfg.WriteTimeout, time.Minute)
+	o.cfg.DefaultDepth = cmp.Or(o.cfg.DefaultDepth, 20)
+	o.cfg.MaxDepth = cmp.Or(o.cfg.MaxDepth, 500)
+	o.cfg.DefaultLimit = cmp.Or(o.cfg.DefaultLimit, 100)
+	o.cfg.MaxLimit = cmp.Or(o.cfg.MaxLimit, 1000)
+	o.cfg.MaxBodyBytes = cmp.Or(o.cfg.MaxBodyBytes, 1<<20)
+	o.cfg.CandleLookback = cmp.Or(o.cfg.CandleLookback, 24*time.Hour)
+	fx := newAuthFixture(t)
+	guards := httpapi.NewGuards(fx.verifier, httpapi.GuardConfig{
+		Audience:         testAudience,
+		RateLimitRPS:     cmp.Or(o.rps, 1000),
+		RateLimitBurst:   cmp.Or(o.burst, 1000),
+		IdempotencyTTL:   time.Hour,
+		IdempotencyStore: o.store,
+		RateLimitStore:   o.rates,
+	})
+	httpapi.New(map[venue.Name]venue.Client{fc.name: fc}, o.log, o.cfg).Register(engine, guards)
+	srv := httptest.NewServer(engine)
+	t.Cleanup(srv.Close)
+	return &testServer{Server: srv, auth: fx, token: fx.userToken(t, "user-a", "acct1", "a")}
+}
+
+// do sends a request as the default test user and returns the response and body.
+func do(t *testing.T, srv *testServer, method, path, key, body string) (*http.Response, string) {
+	t.Helper()
+	return doAs(t, srv, srv.token, method, path, key, body)
+}
+
+// doAs sends a request with the given token and returns the response and body.
+func doAs(t *testing.T, srv *testServer, token, method, path, key, body string) (*http.Response, string) {
+	t.Helper()
+	return doCtx(t, context.Background(), srv, token, method, path, key, body)
+}
+
+// doCtx sends a request with the given context and token and returns the response and body.
+func doCtx(t *testing.T, ctx context.Context, srv *testServer, token, method, path, key, body string) (*http.Response, string) {
+	t.Helper()
+	req := newRequest(t, ctx, srv, token, method, path, key, body)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp, string(b)
+}
+
+// newRequest builds a request with an optional request key and login token.
+func newRequest(t *testing.T, ctx context.Context, srv *testServer, token, method, path, key, body string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, srv.URL+path, strings.NewReader(body))
+	require.NoError(t, err)
+	if key != "" {
+		req.Header.Set(middleware.IdempotencyKeyHeader, key)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req
+}
+
+// fakeClient is a stand-in venue that records what it was asked and returns preset answers.
+type fakeClient struct {
+	name       venue.Name
+	err        error
+	markets    []venue.Market
+	gotSymbol  string
+	gotDepth   int
+	placed     atomic.Int32
+	release    chan struct{}
+	status     string
+	cancelled  []venue.OrderResult
+	accounts   atomic.Int32
+	collateral atomic.Int32
+
+	mu          sync.Mutex
+	gotClientID string
+	placeCtxErr error
+	hasDeadline bool
+}
+
+// placeSeen returns the order ID, deadline flag and context error seen by the last placed order.
+func (f *fakeClient) placeSeen() (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gotClientID, f.hasDeadline, f.placeCtxErr
+}
+
+// Name returns the fake venue's name.
+func (f *fakeClient) Name() venue.Name { return f.name }
+
+// Markets returns the preset markets, or a single default market.
+func (f *fakeClient) Markets(context.Context) ([]venue.Market, error) {
+	if f.markets != nil {
+		return f.markets, f.err
+	}
+	return []venue.Market{{Venue: f.name, Symbol: "BTC-USD"}}, f.err
+}
+
+// Market records the symbol asked for and returns a market with that symbol.
+func (f *fakeClient) Market(_ context.Context, s string) (venue.Market, error) {
+	f.gotSymbol = s
+	return venue.Market{Venue: f.name, Symbol: s}, f.err
+}
+
+// OrderBook records the symbol and depth asked for and returns a one-level book.
+func (f *fakeClient) OrderBook(_ context.Context, s string, d int) (venue.OrderBook, error) {
+	f.gotSymbol, f.gotDepth = s, d
+	return venue.OrderBook{Venue: f.name, Symbol: s, Bids: []venue.Level{{Price: "1.5", Size: "2"}}}, f.err
+}
+
+// Trades returns no trades and the preset error.
+func (f *fakeClient) Trades(context.Context, string, int) ([]venue.Trade, error) { return nil, f.err }
+
+// Candles returns no candles and the preset error.
+func (f *fakeClient) Candles(context.Context, venue.CandleRequest) ([]venue.Candle, error) {
+	return nil, f.err
+}
+
+// Ticker returns a ticker for the given symbol.
+func (f *fakeClient) Ticker(_ context.Context, s string) (venue.Ticker, error) {
+	return venue.Ticker{Symbol: s}, f.err
+}
+
+// AccountState counts the call and returns an empty state for the account.
+func (f *fakeClient) AccountState(_ context.Context, a string) (venue.AccountState, error) {
+	f.accounts.Add(1)
+	return venue.AccountState{Account: a}, f.err
+}
+
+// OpenOrders counts the call and returns no orders.
+func (f *fakeClient) OpenOrders(context.Context, string) ([]venue.Order, error) {
+	f.accounts.Add(1)
+	return nil, f.err
+}
+
+// OrderHistory counts the call and returns no orders.
+func (f *fakeClient) OrderHistory(context.Context, string, int) ([]venue.Order, error) {
+	f.accounts.Add(1)
+	return nil, f.err
+}
+
+// Fills counts the call and returns no fills.
+func (f *fakeClient) Fills(context.Context, string, int) ([]venue.Fill, error) {
+	f.accounts.Add(1)
+	return nil, f.err
+}
+
+// Quote counts the call and returns a quote for the order's symbol.
+func (f *fakeClient) Quote(_ context.Context, r venue.PlaceOrderRequest) (venue.Quote, error) {
+	f.accounts.Add(1)
+	return venue.Quote{Symbol: r.Symbol}, f.err
+}
+
+// PlaceOrder counts the order, waits to be released if asked, records what it saw and returns a result.
+func (f *fakeClient) PlaceOrder(ctx context.Context, r venue.PlaceOrderRequest) (venue.OrderResult, error) {
+	f.accounts.Add(1)
+	n := f.placed.Add(1)
+	if f.release != nil {
+		<-f.release
+	}
+	_, deadline := ctx.Deadline()
+	f.mu.Lock()
+	f.gotClientID, f.placeCtxErr, f.hasDeadline = r.ClientID, ctx.Err(), deadline
+	f.mu.Unlock()
+	status := venue.StatusOpen
+	if f.status != "" {
+		status = f.status
+	}
+	return venue.OrderResult{Venue: f.name, Symbol: r.Symbol, OrderID: string(rune('0' + n)), ClientID: r.ClientID, Status: status}, f.err
+}
+
+// CancelOrder counts the call and returns a cancelled result.
+func (f *fakeClient) CancelOrder(_ context.Context, r venue.CancelOrderRequest) (venue.OrderResult, error) {
+	f.accounts.Add(1)
+	return venue.OrderResult{OrderID: r.OrderID, Status: "cancelled"}, f.err
+}
+
+// CancelAll counts the call and returns the preset cancelled orders.
+func (f *fakeClient) CancelAll(context.Context, string, string) ([]venue.OrderResult, error) {
+	f.accounts.Add(1)
+	return f.cancelled, f.err
+}
+
+// Register counts the call and answers as if the trader account was created.
+func (f *fakeClient) Register(_ context.Context, a string) (venue.OrderResult, error) {
+	f.collateral.Add(1)
+	return venue.OrderResult{Venue: f.name, Status: "submitted", TxID: "reg-" + a}, f.err
+}
+
+// Deposit counts the call and answers as if the deposit was sent.
+func (f *fakeClient) Deposit(_ context.Context, a, amount string) (venue.OrderResult, error) {
+	f.collateral.Add(1)
+	return venue.OrderResult{Venue: f.name, Symbol: "USDC", Status: "submitted", TxID: "dep-" + a + "-" + amount}, f.err
+}
+
+// Withdraw counts the call and answers as if the withdrawal was sent.
+func (f *fakeClient) Withdraw(_ context.Context, a, amount string) (venue.OrderResult, error) {
+	f.collateral.Add(1)
+	return venue.OrderResult{Venue: f.name, Symbol: "USDC", Status: "submitted", TxID: "wd-" + a + "-" + amount}, f.err
+}
+
+// TestCollateralRoutes checks register, deposit and withdraw need a key, are authorized per account, validate and replay.
+func TestCollateralRoutes(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newServer(t, fc)
+	for _, path := range []string{"/v1/phoenix/accounts/acct1/deposit", "/v1/phoenix/accounts/acct1/withdraw", "/v1/phoenix/accounts/acct1/register"} {
+		body := `{"amount":"12.5"}`
+		if strings.HasSuffix(path, "register") {
+			body = ""
+		}
+		before := fc.collateral.Load()
+		resp, _ := do(t, srv, http.MethodPost, path, "", body)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, path)
+
+		resp, first := do(t, srv, http.MethodPost, path, "k-"+path, body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, path)
+		assert.Contains(t, first, "submitted")
+		resp, again := do(t, srv, http.MethodPost, path, "k-"+path, body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, path)
+		assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader), path)
+		assert.Equal(t, first, again)
+		assert.Equal(t, before+1, fc.collateral.Load(), path)
+
+		other := strings.Replace(path, "acct1", "someone-else", 1)
+		resp, _ = do(t, srv, http.MethodPost, other, "k-other-"+path, body)
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, path)
+	}
+	for _, body := range []string{`{"amount":"0"}`, `{"amount":"-1"}`, `{"amount":"abc"}`, `{}`, `{"amount":"1","extra":1}`} {
+		before := fc.collateral.Load()
+		resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/accounts/acct1/deposit", "k-bad-"+body, body)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+		assert.Equal(t, before, fc.collateral.Load(), body)
+	}
+}
+
+// orderBody is a valid limit order used across the tests.
+const orderBody = `{"account":"acct1","symbol":"BTC-USD","side":"buy","type":"limit","size":"0.5","price":"100.25"}`
+
+// TestReadRoutes checks the read routes, path decoding and bad input handling.
+func TestReadRoutes(t *testing.T) {
+	fc := &fakeClient{name: venue.Hyperliquid}
+	srv := newServer(t, fc)
+
+	resp, body := do(t, srv, http.MethodGet, "/healthz", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, body, `"status":"ok"`)
+
+	resp, body = do(t, srv, http.MethodGet, "/v1/venues", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, body, "hyperliquid")
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/xyz%3ATSLA", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "xyz:TSLA", fc.gotSymbol)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/a%2Fb", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "a/b", fc.gotSymbol)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/venues/", "", "")
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	resp, _ = do(t, srv, http.MethodPut, "/v1/hyperliquid/markets", "", "")
+	assert.Equal(t, http.StatusMethodNotAllowed, resp.StatusCode)
+
+	resp, body = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/BTC-USD/orderbook?depth=5", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, 5, fc.gotDepth)
+	assert.Contains(t, body, `"price":"1.5"`)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/BTC/orderbook?depth=abc", "", "")
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/BTC/candles", "", "")
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/BTC/candles?interval=1m&from=1700000000&to=1700003600", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/nope/markets", "", "")
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+// decodeError reads an error reply body into a struct.
+func decodeError(t *testing.T, body string) httperror.Response {
+	t.Helper()
+	var got httperror.Response
+	require.NoError(t, json.Unmarshal([]byte(body), &got), body)
+	return got
+}
+
+// testErrorMapping checks that each venue error becomes the right status and error code.
+func testErrorMapping(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{name: "not found", err: venue.ErrNotFound, status: http.StatusNotFound, code: httperror.CodeNotFound},
+		{name: "invalid order", err: venue.ErrInvalidOrder, status: http.StatusBadRequest, code: httperror.CodeBadRequest},
+		{name: "unsupported", err: venue.ErrUnsupported, status: http.StatusNotImplemented, code: httpapi.CodeUnsupported},
+		{name: "venue not configured", err: venue.ErrNotConfigured, status: http.StatusServiceUnavailable, code: httpapi.CodeNotConfigured},
+		{name: "signer not configured", err: fmt.Errorf("x: %w", signer.ErrNotConfigured), status: http.StatusServiceUnavailable, code: httpapi.CodeNotConfigured},
+		{name: "upstream", err: fmt.Errorf("x: %w", venue.ErrUpstream), status: http.StatusBadGateway, code: httpapi.CodeUpstream},
+		{name: "rejected", err: fmt.Errorf("x: %w", venue.ErrRejected), status: http.StatusUnprocessableEntity, code: httpapi.CodeRejected},
+		{name: "unconfirmed", err: fmt.Errorf("x: %w", venue.ErrUnconfirmed), status: http.StatusAccepted, code: middleware.CodeOutcomeUnknown},
+		{name: "unauthenticated", err: fmt.Errorf("x: %w", auth.ErrUnauthenticated), status: http.StatusUnauthorized, code: httperror.CodeUnauthorized},
+		{name: "forbidden", err: fmt.Errorf("x: %w", auth.ErrForbidden), status: http.StatusForbidden, code: httperror.CodeForbidden},
+		{name: "unknown", err: errors.New("boom"), status: http.StatusInternalServerError, code: httperror.CodeInternal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newServer(t, &fakeClient{name: venue.World, err: tt.err})
+			resp, body := do(t, srv, http.MethodGet, "/v1/world/markets/BTC/ticker", "", "")
+			assert.Equal(t, tt.status, resp.StatusCode)
+			got := decodeError(t, body)
+			assert.Equal(t, tt.code, got.Error.Code)
+			assert.NotEmpty(t, got.Error.Message)
+			assert.Equal(t, resp.Header.Get(middleware.RequestIDHeader), got.RequestID)
+		})
+	}
+}
+
+// testWritesRequireKeyAndValidate checks that writes need a request key and valid input.
+func testWritesRequireKeyAndValidate(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.Phoenix})
+	resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "", orderBody)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	resp, _ = do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k-bad", `{"account":"a","symbol":"S","side":"buy","type":"limit","size":"1"}`)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	resp, _ = do(t, srv, http.MethodDelete, "/v1/phoenix/orders", "k-cancel", `{"account":"a","symbol":"S"}`)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	resp, body := do(t, srv, http.MethodDelete, "/v1/phoenix/orders", "k-cancel2", `{"account":"a","symbol":"S","orderId":"9"}`)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, body, "cancelled")
+
+	resp, _ = do(t, srv, http.MethodDelete, "/v1/phoenix/accounts/a/orders?symbol=S", "k-all", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// testIdempotentMismatch checks that reusing a key with a different body is refused.
+func testIdempotentMismatch(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.Phoenix})
+	resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", strings.Replace(orderBody, "0.5", "0.6", 1))
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+}
+
+// testIdempotentConcurrent checks that a second request with the same key is refused while the first is running.
+func testIdempotentConcurrent(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix, release: make(chan struct{})}
+	srv := newServer(t, fc)
+	var wg sync.WaitGroup
+	var first *http.Response
+	wg.Go(func() { first, _ = do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody) })
+	require.Eventually(t, func() bool { return fc.placed.Load() == 1 }, time.Second, 5*time.Millisecond)
+	resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Equal(t, httperror.CodeConflict, decodeError(t, body).Error.Code)
+	close(fc.release)
+	wg.Wait()
+	assert.Equal(t, http.StatusOK, first.StatusCode)
+	assert.EqualValues(t, 1, fc.placed.Load())
+}
+
+// testServerErrorsReleaseKey checks that a server error lets the same key be retried.
+func testServerErrorsReleaseKey(t *testing.T) {
+	for _, err := range []error{venue.ErrUpstream, venue.ErrUnsupported, signer.ErrNotConfigured, errors.New("boom")} {
+		fc := &fakeClient{name: venue.Phoenix, err: err}
+		srv := newServer(t, fc)
+		resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		require.GreaterOrEqual(t, resp.StatusCode, http.StatusInternalServerError)
+		fc.err = nil
+		resp, _ = do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, err.Error())
+		assert.Empty(t, resp.Header.Get(middleware.IdempotencyReplayedHeader))
+		assert.EqualValues(t, 2, fc.placed.Load())
+	}
+}
+
+// testUnconfirmedLocksKeyAsUnknown checks that an unknown order outcome is saved so retries do not resend it.
+func testUnconfirmedLocksKeyAsUnknown(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix, err: fmt.Errorf("send via https://rpc.example/?api-key=SECRET: %w", venue.ErrUnconfirmed)}
+	srv := newServer(t, fc)
+	resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+	got := decodeError(t, body)
+	assert.Equal(t, middleware.CodeOutcomeUnknown, got.Error.Code)
+	assert.NotEmpty(t, got.Error.Message)
+	assert.Equal(t, resp.Header.Get(middleware.RequestIDHeader), got.RequestID)
+	assert.NotContains(t, body, "SECRET")
+
+	fc.err = nil
+	resp, body2 := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+	assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+	assert.Equal(t, body, body2)
+	assert.EqualValues(t, 1, fc.placed.Load())
+}
+
+// testPendingResultIsCached checks that a pending order reply is saved and replayed.
+func testPendingResultIsCached(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix, status: venue.StatusPending}
+	srv := newServer(t, fc)
+	resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, body, `"status":"pending"`)
+	resp, body2 := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+	assert.Equal(t, body, body2)
+	assert.EqualValues(t, 1, fc.placed.Load())
+}
+
+// testRejectedIsCached checks that a rejected order reply is saved and replayed.
+func testRejectedIsCached(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix, err: fmt.Errorf("insufficient margin: %w", venue.ErrRejected)}
+	srv := newServer(t, fc)
+	resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	assert.Contains(t, body, "insufficient margin")
+	fc.err = nil
+	resp, _ = do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+	assert.EqualValues(t, 1, fc.placed.Load())
+}
+
+// testServerErrorRedacted checks that server error details are logged but hidden from the caller.
+func testServerErrorRedacted(t *testing.T) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	secret := "https://rpc.example/?api-key=SECRET"
+	fc := &fakeClient{name: venue.World, err: fmt.Errorf("rpc %s returned <html>: %w", secret, venue.ErrUpstream)}
+	srv := newServerWith(t, fc, serverOpts{log: zap.New(core)})
+	for _, call := range []struct{ name, method, path, key, body string }{
+		{"read", http.MethodGet, "/v1/world/markets/BTC/ticker", "", ""},
+		{"write", http.MethodPost, "/v1/world/orders", "k1", orderBody},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			resp, body := do(t, srv, call.method, call.path, call.key, call.body)
+			require.Equal(t, http.StatusBadGateway, resp.StatusCode)
+			assert.NotContains(t, body, "SECRET")
+			assert.NotContains(t, body, "html")
+			got := decodeError(t, body)
+			assert.Equal(t, http.StatusText(http.StatusBadGateway), got.Error.Message)
+			assert.Equal(t, httpapi.CodeUpstream, got.Error.Code)
+			rid := resp.Header.Get(middleware.RequestIDHeader)
+			require.NotEmpty(t, rid)
+			assert.Equal(t, rid, got.RequestID)
+			failed := logs.FilterMessage("request failed").FilterField(logger.RequestIDField(rid)).All()
+			require.Len(t, failed, 1)
+			assert.Contains(t, failed[0].ContextMap()["error"], "SECRET")
+		})
+	}
+}
+
+// testValidationFailureNotStored checks that a bad request does not use up its request key.
+func testValidationFailureNotStored(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newServer(t, fc)
+	bad := strings.Replace(orderBody, `"0.5"`, `"1e5"`, 1)
+	resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", bad)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, _ = do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, resp.Header.Get(middleware.IdempotencyReplayedHeader))
+}
+
+// testStoreFullRejects checks that new writes are refused when the request key store is full.
+func testStoreFullRejects(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newServerWith(t, fc, serverOpts{store: middleware.NewMemoryIdempotencyStore(1)})
+	resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k2", orderBody)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	assert.Equal(t, http.StatusText(http.StatusServiceUnavailable), decodeError(t, body).Error.Message)
+	resp, _ = do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+	assert.EqualValues(t, 1, fc.placed.Load())
+}
+
+// testQuoteNeedsNoKey checks that quotes work without a request key and are never replayed.
+func testQuoteNeedsNoKey(t *testing.T) {
+	srv := newServerWith(t, &fakeClient{name: venue.Phoenix}, serverOpts{store: middleware.NewMemoryIdempotencyStore(1)})
+	for range 3 {
+		resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/quote", "", orderBody)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Contains(t, body, "BTC-USD")
+		assert.Empty(t, resp.Header.Get(middleware.IdempotencyReplayedHeader))
+	}
+}
+
+// testDeterministicClientID checks that the order ID comes from the request key unless one is given.
+func testDeterministicClientID(t *testing.T) {
+	fc := &fakeClient{name: venue.Hyperliquid}
+	srv := newServer(t, fc)
+	resp, body := do(t, srv, http.MethodPost, "/v1/hyperliquid/orders", "abc", orderBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	sum := sha256.Sum256([]byte("abc"))
+	want := "0x" + hex.EncodeToString(sum[:16])
+	got, _, _ := fc.placeSeen()
+	assert.Equal(t, want, got)
+	assert.Equal(t, want, httpapi.ClientIDFromKey("abc"))
+	assert.Len(t, got, 34)
+	assert.Contains(t, body, want)
+
+	explicit := strings.Replace(orderBody, `"price"`, `"clientId":"0x0000000000000000000000000000abcd","price"`, 1)
+	resp, _ = do(t, srv, http.MethodPost, "/v1/hyperliquid/orders", "def", explicit)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	got, _, _ = fc.placeSeen()
+	assert.Equal(t, "0x0000000000000000000000000000abcd", got)
+}
+
+// testWritesExemptFromRequestTimeout checks that writes use their own longer time limit.
+func testWritesExemptFromRequestTimeout(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix, release: make(chan struct{})}
+	srv := newServerWith(t, fc, serverOpts{cfg: httpapi.Config{RequestTimeout: 10 * time.Millisecond, WriteTimeout: time.Minute}})
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		close(fc.release)
+	}()
+	resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_, deadline, ctxErr := fc.placeSeen()
+	assert.NoError(t, ctxErr)
+	assert.True(t, deadline)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/phoenix/markets/BTC/ticker", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// testWriteSurvivesClientDisconnect checks that an order finishes even if the caller hangs up.
+func testWriteSurvivesClientDisconnect(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix, release: make(chan struct{})}
+	srv := newServer(t, fc)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	req := newRequest(t, ctx, srv, srv.token, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	require.Eventually(t, func() bool { return fc.placed.Load() == 1 }, time.Second, 5*time.Millisecond)
+	cancel()
+	assert.ErrorIs(t, <-done, context.Canceled)
+	time.Sleep(20 * time.Millisecond)
+	close(fc.release)
+	require.Eventually(t, func() bool {
+		resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		return resp.StatusCode == http.StatusOK
+	}, time.Second, 10*time.Millisecond)
+	_, _, ctxErr := fc.placeSeen()
+	assert.NoError(t, ctxErr)
+	assert.EqualValues(t, 1, fc.placed.Load())
+}
+
+// testCancelAllPartial checks the reply when only some cancels succeed.
+func testCancelAllPartial(t *testing.T) {
+	fc := &fakeClient{
+		name: venue.Hyperliquid,
+		cancelled: []venue.OrderResult{
+			{Venue: venue.Hyperliquid, Symbol: "BTC", OrderID: "1", Status: venue.StatusCancelled},
+			{Venue: venue.Hyperliquid, Symbol: "ETH", OrderID: "2", Status: venue.StatusRejected},
+		},
+		err: errors.Join(
+			fmt.Errorf("oid 2: already filled: %w", venue.ErrRejected),
+			fmt.Errorf("rpc https://x/?key=SECRET: %w", venue.ErrUpstream),
+		),
+	}
+	srv := newServer(t, fc)
+	resp, body := do(t, srv, http.MethodDelete, "/v1/hyperliquid/accounts/a/orders", "k1", "")
+	require.Equal(t, http.StatusMultiStatus, resp.StatusCode)
+	assert.NotContains(t, body, "SECRET")
+	var got httpapi.PartialResponse
+	require.NoError(t, json.Unmarshal([]byte(body), &got))
+	assert.Len(t, got.Results, 2)
+	require.Len(t, got.Errors, 2)
+	assert.Equal(t, http.StatusUnprocessableEntity, got.Errors[0].Status)
+	assert.Equal(t, httpapi.CodeRejected, got.Errors[0].Error.Code)
+	assert.Contains(t, got.Errors[0].Error.Message, "already filled")
+	assert.Equal(t, httpapi.LegError{Status: http.StatusBadGateway, Error: httperror.Body{Code: httpapi.CodeUpstream, Message: http.StatusText(http.StatusBadGateway)}}, got.Errors[1])
+	assert.Equal(t, resp.Header.Get(middleware.RequestIDHeader), got.RequestID)
+
+	fc.cancelled = nil
+	resp, _ = do(t, srv, http.MethodDelete, "/v1/hyperliquid/accounts/a/orders", "k2", "")
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+}
+
+// testDecimalValidation checks which number formats are accepted for order sizes.
+func testDecimalValidation(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.Phoenix})
+	cases := map[string]int{
+		"0.5":                    http.StatusOK,
+		"12345678901234567890":   http.StatusOK,
+		"1.123456789012345678":   http.StatusOK,
+		"123456789012345678901":  http.StatusBadRequest,
+		"1.1234567890123456789":  http.StatusBadRequest,
+		"1e5":                    http.StatusBadRequest,
+		"1/2":                    http.StatusBadRequest,
+		"-1":                     http.StatusBadRequest,
+		"+1":                     http.StatusBadRequest,
+		".5":                     http.StatusBadRequest,
+		"5.":                     http.StatusBadRequest,
+		"0":                      http.StatusBadRequest,
+		"0.000":                  http.StatusBadRequest,
+		" 1":                     http.StatusBadRequest,
+		strings.Repeat("9", 500): http.StatusBadRequest,
+	}
+	for size, want := range cases {
+		body := strings.Replace(orderBody, `"0.5"`, strconv.Quote(size), 1)
+		resp, _ := do(t, srv, http.MethodPost, "/v1/phoenix/quote", "", body)
+		assert.Equal(t, want, resp.StatusCode, size)
+	}
+}
+
+// call describes one API request used in a table of tests.
+type call struct {
+	name, method, path, key, body string
+}
+
+// accountCalls lists every route that acts on the given account.
+func accountCalls(account string) []call {
+	order := `{"account":"` + account + `","symbol":"BTC-USD","side":"buy","type":"limit","size":"0.5","price":"100.25"}`
+	cancel := `{"account":"` + account + `","symbol":"BTC-USD","orderId":"9"}`
+	return []call{
+		{"account state", http.MethodGet, "/v1/phoenix/accounts/" + account, "", ""},
+		{"open orders", http.MethodGet, "/v1/phoenix/accounts/" + account + "/orders", "", ""},
+		{"order history", http.MethodGet, "/v1/phoenix/accounts/" + account + "/orders/history", "", ""},
+		{"fills", http.MethodGet, "/v1/phoenix/accounts/" + account + "/fills", "", ""},
+		{"quote", http.MethodPost, "/v1/phoenix/quote", "", order},
+		{"place order", http.MethodPost, "/v1/phoenix/orders", "place-" + account, order},
+		{"cancel order", http.MethodDelete, "/v1/phoenix/orders", "cancel-" + account, cancel},
+		{"cancel all", http.MethodDelete, "/v1/phoenix/accounts/" + account + "/orders", "all-" + account, ""},
+	}
+}
+
+// testAuthentication checks that requests without a valid token are refused and never reach the venue.
+func testAuthentication(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newServer(t, fc)
+	wrongAudience, err := srv.auth.otherAud.UserToken("user-a", []string{"acct1"})
+	require.NoError(t, err)
+	tests := []struct {
+		name  string
+		token string
+	}{
+		{name: "no token", token: ""},
+		{name: "wrong audience", token: wrongAudience},
+		{name: "garbage token", token: "not.a.jwt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, c := range append(accountCalls("acct1"), call{"markets", http.MethodGet, "/v1/phoenix/markets", "", ""}, call{"venues", http.MethodGet, "/v1/venues", "", ""}) {
+				resp, _ := doAs(t, srv, tt.token, c.method, c.path, c.key, c.body)
+				assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, c.name)
+			}
+		})
+	}
+	assert.Zero(t, fc.accounts.Load())
+}
+
+// testHealthzNeedsNoToken checks that the health check works without logging in.
+func testHealthzNeedsNoToken(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.Phoenix})
+	resp, body := doAs(t, srv, "", http.MethodGet, "/healthz", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, body, `"status":"ok"`)
+}
+
+// degradedRates is a rate limit store answering from its fallback, as the counter store does while Redis is down.
+type degradedRates struct {
+	middleware.RateLimitStore
+}
+
+// Degraded reports that the business Redis is down.
+func (degradedRates) Degraded() bool {
+	return true
+}
+
+// brokenRates is a rate limit store whose Redis and Postgres are both unreachable.
+type brokenRates struct{}
+
+// Take always fails.
+func (brokenRates) Take(context.Context, string, float64, int) (time.Duration, error) {
+	return 0, errors.New("redis and postgres down")
+}
+
+// testHealthzDegradedAndClosed checks the health check reads degraded while the business Redis is down, and that a
+// rate limit store that cannot answer refuses requests with 503 instead of letting them through.
+func testHealthzDegradedAndClosed(t *testing.T) {
+	srv := newServerWith(t, &fakeClient{name: venue.Phoenix}, serverOpts{rates: degradedRates{middleware.NewMemoryRateLimitStore(10, time.Minute)}})
+	resp, body := doAs(t, srv, "", http.MethodGet, "/healthz", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, body, `"status":"degraded"`)
+
+	srv = newServerWith(t, &fakeClient{name: venue.Phoenix}, serverOpts{rates: brokenRates{}})
+	resp, _ = doAs(t, srv, "", http.MethodGet, "/healthz", "", "")
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	resp, _ = do(t, srv, http.MethodGet, "/v1/phoenix/markets", "", "")
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}
+
+// testAuthorization checks which callers may act on which accounts.
+func testAuthorization(t *testing.T) {
+	tests := []struct {
+		name    string
+		token   func(t *testing.T, srv *testServer) string
+		account string
+		status  int
+	}{
+		{
+			name:    "user on own wallet",
+			token:   func(t *testing.T, srv *testServer) string { return srv.auth.userToken(t, "user-a", "acct1") },
+			account: "acct1",
+			status:  http.StatusOK,
+		},
+		{
+			name:    "user on another wallet",
+			token:   func(t *testing.T, srv *testServer) string { return srv.auth.userToken(t, "user-a", "acct1") },
+			account: "acct2",
+			status:  http.StatusForbidden,
+		},
+		{
+			name:    "user without wallets",
+			token:   func(t *testing.T, srv *testServer) string { return srv.auth.userToken(t, "user-b") },
+			account: "acct1",
+			status:  http.StatusForbidden,
+		},
+		{
+			name:    "trusted service on any account",
+			token:   func(t *testing.T, srv *testServer) string { return serviceToken(t, srv.auth.trusted) },
+			account: "anyone",
+			status:  http.StatusOK,
+		},
+		{
+			name:    "untrusted service",
+			token:   func(t *testing.T, srv *testServer) string { return serviceToken(t, srv.auth.untrusted) },
+			account: "acct1",
+			status:  http.StatusForbidden,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fc := &fakeClient{name: venue.Phoenix}
+			srv := newServer(t, fc)
+			token := tt.token(t, srv)
+			calls := accountCalls(tt.account)
+			for _, c := range calls {
+				resp, body := doAs(t, srv, token, c.method, c.path, c.key, c.body)
+				require.Equal(t, tt.status, resp.StatusCode, c.name+": "+body)
+				if tt.status == http.StatusForbidden {
+					assert.Equal(t, httperror.CodeForbidden, decodeError(t, body).Error.Code, c.name)
+				}
+			}
+			if tt.status == http.StatusForbidden {
+				assert.Zero(t, fc.accounts.Load(), "venue must not be called")
+			} else {
+				assert.EqualValues(t, len(calls), fc.accounts.Load())
+			}
+		})
+	}
+}
+
+// testMarketDataNeedsAuthenticationOnly checks that any logged-in caller can read market data.
+func testMarketDataNeedsAuthenticationOnly(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.Phoenix})
+	tokens := map[string]string{
+		"user without wallets": srv.auth.userToken(t, "user-b"),
+		"untrusted service":    serviceToken(t, srv.auth.untrusted),
+	}
+	for name, token := range tokens {
+		t.Run(name, func(t *testing.T) {
+			for _, path := range []string{"/v1/venues", "/v1/phoenix/markets", "/v1/phoenix/markets/BTC", "/v1/phoenix/markets/BTC/orderbook", "/v1/phoenix/markets/BTC/trades", "/v1/phoenix/markets/BTC/ticker", "/v1/phoenix/markets/BTC/candles?interval=1m"} {
+				resp, _ := doAs(t, srv, token, http.MethodGet, path, "", "")
+				assert.Equal(t, http.StatusOK, resp.StatusCode, path)
+			}
+		})
+	}
+}
+
+// testIdempotencyScopedPerPrincipal checks that two callers using the same request key do not share replies.
+func testIdempotencyScopedPerPrincipal(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newServer(t, fc)
+	alice := srv.auth.userToken(t, "alice", "acct1")
+	bob := srv.auth.userToken(t, "bob", "acct1")
+
+	resp, _ := doAs(t, srv, alice, http.MethodPost, "/v1/phoenix/orders", "shared", orderBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = doAs(t, srv, bob, http.MethodPost, "/v1/phoenix/orders", "shared", orderBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Empty(t, resp.Header.Get(middleware.IdempotencyReplayedHeader))
+	assert.EqualValues(t, 2, fc.placed.Load())
+
+	resp, _ = doAs(t, srv, alice, http.MethodPost, "/v1/phoenix/orders", "shared", orderBody)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+	assert.EqualValues(t, 2, fc.placed.Load())
+}
+
+// testRateLimitKeyedByPrincipal checks that each caller has their own request limit.
+func testRateLimitKeyedByPrincipal(t *testing.T) {
+	srv := newServerWith(t, &fakeClient{name: venue.Phoenix}, serverOpts{rps: 0.001, burst: 1})
+	alice := srv.auth.userToken(t, "alice")
+	bob := srv.auth.userToken(t, "bob")
+
+	resp, _ := doAs(t, srv, alice, http.MethodGet, "/v1/venues", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, body := doAs(t, srv, alice, http.MethodGet, "/v1/venues", "", "")
+	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	assert.Equal(t, middleware.CodeRateLimited, decodeError(t, body).Error.Code)
+	assert.NotEmpty(t, resp.Header.Get("Retry-After"))
+
+	resp, _ = doAs(t, srv, bob, http.MethodGet, "/v1/venues", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+// testIdempotencyKeyBoundToRequestPath checks that a request key cannot be reused for a different URL.
+func testIdempotencyKeyBoundToRequestPath(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newServer(t, fc)
+	resp, _ := do(t, srv, http.MethodDelete, "/v1/phoenix/accounts/acct1/orders", "k1", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = do(t, srv, http.MethodDelete, "/v1/phoenix/accounts/a/orders", "k1", "")
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	resp, _ = do(t, srv, http.MethodDelete, "/v1/phoenix/accounts/acct1/orders?symbol=BTC", "k1", "")
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+	assert.EqualValues(t, 1, fc.accounts.Load())
+}
+
+// TestEndToEnd signs a user in, reads market data, places an order on their own wallet, retries it safely and cancels it.
+func TestEndToEnd(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newServer(t, fc)
+	token := srv.auth.userToken(t, "user-e2e", "acct1")
+	var placed venue.OrderResult
+	var placedBody string
+
+	t.Run("authenticated market data", func(t *testing.T) {
+		resp, body := doAs(t, srv, "", http.MethodGet, "/v1/phoenix/markets", "", "")
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode, body)
+
+		resp, body = doAs(t, srv, token, http.MethodGet, "/v1/venues", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Contains(t, body, "phoenix")
+
+		resp, body = doAs(t, srv, token, http.MethodGet, "/v1/phoenix/markets", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Contains(t, body, "BTC-USD")
+
+		resp, body = doAs(t, srv, token, http.MethodGet, "/v1/phoenix/markets/BTC-USD/orderbook?depth=5", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Equal(t, "BTC-USD", fc.gotSymbol)
+		assert.Equal(t, 5, fc.gotDepth)
+		assert.Contains(t, body, `"price":"1.5"`)
+		assert.Zero(t, fc.accounts.Load())
+	})
+
+	t.Run("place order on own wallet", func(t *testing.T) {
+		resp, body := doAs(t, srv, token, http.MethodPost, "/v1/phoenix/orders", "e2e-place", orderBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Empty(t, resp.Header.Get(middleware.IdempotencyReplayedHeader))
+		require.NoError(t, json.Unmarshal([]byte(body), &placed))
+		assert.Equal(t, venue.StatusOpen, placed.Status)
+		assert.Equal(t, "BTC-USD", placed.Symbol)
+		assert.NotEmpty(t, placed.OrderID)
+		assert.Equal(t, httpapi.ClientIDFromKey("e2e-place"), placed.ClientID)
+		gotClientID, _, _ := fc.placeSeen()
+		assert.Equal(t, placed.ClientID, gotClientID)
+		assert.EqualValues(t, 1, fc.placed.Load())
+		placedBody = body
+
+		resp, body = doAs(t, srv, token, http.MethodPost, "/v1/phoenix/orders", "e2e-other", strings.Replace(orderBody, "acct1", "acct2", 1))
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, body)
+		assert.EqualValues(t, 1, fc.placed.Load())
+	})
+
+	t.Run("idempotent replay", func(t *testing.T) {
+		resp, body := doAs(t, srv, token, http.MethodPost, "/v1/phoenix/orders", "e2e-place", orderBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+		assert.Equal(t, placedBody, body)
+		assert.EqualValues(t, 1, fc.placed.Load())
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		require.NotEmpty(t, placed.OrderID)
+		cancel := `{"account":"acct1","symbol":"BTC-USD","orderId":"` + placed.OrderID + `"}`
+		resp, body := doAs(t, srv, token, http.MethodDelete, "/v1/phoenix/orders", "e2e-cancel", cancel)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		var got venue.OrderResult
+		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		assert.Equal(t, placed.OrderID, got.OrderID)
+		assert.Equal(t, "cancelled", got.Status)
+
+		resp, again := doAs(t, srv, token, http.MethodDelete, "/v1/phoenix/orders", "e2e-cancel", cancel)
+		require.Equal(t, http.StatusOK, resp.StatusCode, again)
+		assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+		assert.Equal(t, body, again)
+	})
+}
+
+// TestAuth checks that every route needs a valid token and that users can only touch their own wallets.
+func TestAuth(t *testing.T) {
+	t.Run("authentication", testAuthentication)
+	t.Run("healthz needs no token", testHealthzNeedsNoToken)
+	t.Run("healthz degraded and rate limit closed", testHealthzDegradedAndClosed)
+	t.Run("authorization", testAuthorization)
+	t.Run("market data needs authentication only", testMarketDataNeedsAuthenticationOnly)
+	t.Run("rate limit keyed by principal", testRateLimitKeyedByPrincipal)
+}
+
+// TestIdempotency checks that retrying a write with the same key never runs it twice.
+func TestIdempotency(t *testing.T) {
+	t.Run("scoped per principal", testIdempotencyScopedPerPrincipal)
+	t.Run("key bound to request path", testIdempotencyKeyBoundToRequestPath)
+	t.Run("mismatch", testIdempotentMismatch)
+	t.Run("in flight", testIdempotentConcurrent)
+	t.Run("server errors release key", testServerErrorsReleaseKey)
+	t.Run("unconfirmed locks key as unknown", testUnconfirmedLocksKeyAsUnknown)
+	t.Run("pending result cached", testPendingResultIsCached)
+	t.Run("rejected cached", testRejectedIsCached)
+	t.Run("validation failure not stored", testValidationFailureNotStored)
+	t.Run("store full rejects", testStoreFullRejects)
+	t.Run("quote needs no key", testQuoteNeedsNoKey)
+	t.Run("deterministic client id", testDeterministicClientID)
+}
+
+// TestWrites checks that orders and cancels are validated and finish even if the caller goes away.
+func TestWrites(t *testing.T) {
+	t.Run("require key and validate", testWritesRequireKeyAndValidate)
+	t.Run("decimal validation", testDecimalValidation)
+	t.Run("exempt from request timeout", testWritesExemptFromRequestTimeout)
+	t.Run("survive client disconnect", testWriteSurvivesClientDisconnect)
+	t.Run("cancel all partial", testCancelAllPartial)
+}
+
+// TestErrors checks that errors become the right status codes without leaking internal details.
+func TestErrors(t *testing.T) {
+	t.Run("mapping", testErrorMapping)
+	t.Run("server error redacted", testServerErrorRedacted)
+}
+
+// TestDocs checks that the API reference page and its spec are served without a token.
+func TestDocs(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.Phoenix})
+	resp, body := doAs(t, srv, "", http.MethodGet, "/docs", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode, body)
+	resp, body = doAs(t, srv, "", http.MethodGet, "/docs/openapi.json", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.True(t, json.Valid([]byte(body)))
+	assert.Contains(t, body, `"/v1/{venue}/orders"`)
+	assert.Contains(t, body, `"/healthz"`)
+}
+
+// TestJWKS checks the service token public keys are published only when the service signs its own tokens.
+func TestJWKS(t *testing.T) {
+	without := newServer(t, &fakeClient{name: venue.Hyperliquid})
+	resp, err := http.Get(without.URL + auth.JWKSPath)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	tokens, err := auth.NewSigner("ultrafinance-routing-service", newSeed(t), "k1")
+	require.NoError(t, err)
+	with := newServerWith(t, &fakeClient{name: venue.Hyperliquid}, serverOpts{cfg: httpapi.Config{JWKS: tokens.JWKSHandler()}})
+	resp, err = http.Get(with.URL + auth.JWKSPath)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var keys struct {
+		Keys []map[string]any `json:"keys"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&keys))
+	require.Len(t, keys.Keys, 1)
+	require.Equal(t, "k1", keys.Keys[0]["kid"])
+}
+
+// TestMarketListing checks a service token holding only a read scope can read the whole market list sorted by symbol with null figures kept, and can page through it with limit and the X-Next-Cursor header.
+func TestMarketListing(t *testing.T) {
+	vol := "1000.5"
+	fc := &fakeClient{name: venue.Jupiter, markets: []venue.Market{
+		{Venue: venue.Jupiter, Symbol: "SOL/USDC", Status: venue.MarketActive, Volume24hUSD: &vol},
+		{Venue: venue.Jupiter, Symbol: "AAPLx/USDC", Status: venue.MarketActive},
+		{Venue: venue.Jupiter, Symbol: "JUP/USDC", Status: venue.MarketClosed},
+	}}
+	srv := newServer(t, fc)
+	tok, err := srv.auth.trusted.ServiceTokenWithScopes(testAudience, "markets:read")
+	require.NoError(t, err)
+
+	symbols := func(body string) []string {
+		var ms []venue.Market
+		require.NoError(t, json.Unmarshal([]byte(body), &ms))
+		out := make([]string, len(ms))
+		for i, m := range ms {
+			out[i] = m.Symbol
+		}
+		return out
+	}
+	resp, body := doAs(t, srv, tok, http.MethodGet, "/v1/jupiter/markets", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Equal(t, []string{"AAPLx/USDC", "JUP/USDC", "SOL/USDC"}, symbols(body))
+	assert.Empty(t, resp.Header.Get(httpapi.NextCursorHeader))
+	assert.Contains(t, body, `"volume24hUsd":"1000.5"`)
+	assert.Contains(t, body, `"liquidityUsd":null`)
+	assert.Contains(t, body, `"status":"closed"`)
+
+	resp, body = doAs(t, srv, tok, http.MethodGet, "/v1/jupiter/markets?limit=2", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Equal(t, []string{"AAPLx/USDC", "JUP/USDC"}, symbols(body))
+	next := resp.Header.Get(httpapi.NextCursorHeader)
+	assert.Equal(t, "JUP/USDC", next)
+
+	resp, body = doAs(t, srv, tok, http.MethodGet, "/v1/jupiter/markets?limit=2&cursor="+strings.ReplaceAll(next, "/", "%2F"), "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Equal(t, []string{"SOL/USDC"}, symbols(body))
+	assert.Empty(t, resp.Header.Get(httpapi.NextCursorHeader))
+
+	resp, _ = doAs(t, srv, tok, http.MethodGet, "/v1/jupiter/markets?limit=0", "", "")
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}

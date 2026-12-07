@@ -1,0 +1,305 @@
+package phoenix
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
+)
+
+// MarketConfigs fetches the full settings of every Phoenix market.
+func (c *Client) MarketConfigs(ctx context.Context) ([]MarketConfig, error) {
+	var out []MarketConfig
+	if err := c.get(ctx, "/v1/view/exchange/markets", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MarketConfig fetches the full settings of one Phoenix market.
+func (c *Client) MarketConfig(ctx context.Context, symbol string) (MarketConfig, error) {
+	var out MarketConfig
+	err := c.get(ctx, "/v1/view/exchange/market/"+url.PathEscape(baseSymbol(symbol)), nil, &out)
+	return out, err
+}
+
+// Markets returns every Phoenix market in the shared market format with its latest 24h volume and open interest; when the stats call fails the markets are still listed, with null figures.
+func (c *Client) Markets(ctx context.Context) ([]venue.Market, error) {
+	cfgs, err := c.MarketConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stats, err := c.allMarketStats(ctx)
+	if err != nil {
+		c.log.Warn("phoenix market stats unavailable, listing without figures", zap.Error(err))
+	}
+	out := make([]venue.Market, 0, len(cfgs))
+	for _, m := range cfgs {
+		s, ok := stats[baseSymbol(m.Symbol)]
+		out = append(out, toMarket(m, s, ok))
+	}
+	return out, nil
+}
+
+// Market returns one Phoenix market in the shared market format, with null figures when its stats cannot be read.
+func (c *Client) Market(ctx context.Context, symbol string) (venue.Market, error) {
+	m, err := c.MarketConfig(ctx, symbol)
+	if err != nil {
+		return venue.Market{}, err
+	}
+	s, err := c.marketStats(ctx, symbol)
+	return toMarket(m, s, err == nil), nil
+}
+
+// allMarketStats fetches the latest stats of every market that has them, keyed by base symbol.
+func (c *Client) allMarketStats(ctx context.Context) (map[string]marketStats, error) {
+	var res struct {
+		Markets []marketStats `json:"markets"`
+	}
+	if err := c.get(ctx, "/v1/markets/stats/latest", nil, &res); err != nil {
+		return nil, err
+	}
+	out := make(map[string]marketStats, len(res.Markets))
+	for _, s := range res.Markets {
+		out[baseSymbol(s.Symbol)] = s
+	}
+	return out, nil
+}
+
+// marketStatus maps Phoenix's market status onto the shared ones: active and post-only markets take orders, and uninitialized, paused, closed, tombstoned or unknown markets are closed.
+func marketStatus(s string) string {
+	switch s {
+	case "active", "postOnly":
+		return venue.MarketActive
+	default:
+		return venue.MarketClosed
+	}
+}
+
+// toMarket turns Phoenix market settings into the shared market format, including the highest leverage, and, when hasStats is set, the 24h dollar volume and open interest in dollars at the mark price.
+func toMarket(m MarketConfig, s marketStats, hasStats bool) venue.Market {
+	out := venue.Market{
+		Venue:   venue.Phoenix,
+		Symbol:  m.Symbol,
+		Base:    m.Symbol,
+		Quote:   "USDC",
+		Kind:    venue.Perp,
+		LotSize: lotSize(m.BaseLotsDecimals),
+		Status:  marketStatus(m.MarketStatus),
+		Extra: map[string]string{
+			"perpSymbol":        m.Symbol + "-PERP",
+			"marketPubkey":      m.MarketPubkey,
+			"tickSizeQuoteLots": m.TickSize.String(),
+			"takerFee":          m.TakerFee.String(),
+			"makerFee":          m.MakerFee.String(),
+			"isolatedOnly":      strconv.FormatBool(m.IsolatedOnly),
+			"venueStatus":       m.MarketStatus,
+		},
+	}
+	if hasStats {
+		out.Volume24hUSD = venue.USD(s.DayVolumeUSD.String())
+		out.OpenInterestUSD = venue.USDProduct(s.OpenInterest.String(), s.MarkPrice.String())
+	}
+	var maxLev *big.Rat
+	for _, t := range m.LeverageTiers {
+		r, ok := new(big.Rat).SetString(t.MaxLeverage.String())
+		if ok && (maxLev == nil || r.Cmp(maxLev) > 0) {
+			maxLev = r
+		}
+	}
+	if maxLev != nil {
+		out.MaxLeverage = ratString(maxLev)
+	}
+	if m.DisplayName != nil {
+		out.Title = *m.DisplayName
+	} else if m.Metadata != nil && m.Metadata.Name != nil {
+		out.Title = *m.Metadata.Name
+	}
+	if m.Metadata != nil && m.Metadata.AssetClass != nil {
+		out.Extra["assetClass"] = *m.Metadata.AssetClass
+	}
+	return out
+}
+
+// lotSize returns the smallest tradable size for a market with the given decimals.
+func lotSize(decimals int) string {
+	return ratString(pow10(-decimals))
+}
+
+// lotDecimals returns how many decimals each market uses for its lot size, keyed by market name.
+func (c *Client) lotDecimals(ctx context.Context) (map[string]int, error) {
+	cfgs, err := c.MarketConfigs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(cfgs))
+	for _, m := range cfgs {
+		out[baseSymbol(m.Symbol)] = m.BaseLotsDecimals
+	}
+	return out, nil
+}
+
+// symbolLotsToUnits turns a lot quantity into normal units for the named market.
+func symbolLotsToUnits(decimals map[string]int, symbol, lots string) (string, error) {
+	d, ok := decimals[baseSymbol(symbol)]
+	if !ok {
+		return "", fmt.Errorf("%w: phoenix market %s missing from exchange config", venue.ErrUpstream, symbol)
+	}
+	return lotsToUnits(lots, d)
+}
+
+// ratString writes a number as plain decimal text without trailing zeros.
+func ratString(r *big.Rat) string {
+	s := r.FloatString(12)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	}
+	return s
+}
+
+// orderbook fetches the raw order book for a market from Phoenix.
+func (c *Client) orderbook(ctx context.Context, symbol string) (orderbookView, error) {
+	var ob orderbookView
+	err := c.get(ctx, "/v1/view/orderbook/"+url.PathEscape(baseSymbol(symbol)), nil, &ob)
+	return ob, err
+}
+
+// OrderBook returns a market's bids and asks, cut to the requested depth.
+func (c *Client) OrderBook(ctx context.Context, symbol string, depth int) (venue.OrderBook, error) {
+	ob, err := c.orderbook(ctx, symbol)
+	if err != nil {
+		return venue.OrderBook{}, err
+	}
+	return venue.OrderBook{
+		Venue:    venue.Phoenix,
+		Symbol:   ob.Symbol,
+		Bids:     toLevels(ob.Bids, depth),
+		Asks:     toLevels(ob.Asks, depth),
+		Sequence: ob.Slot,
+		Time:     time.Now().UTC(),
+	}, nil
+}
+
+// toLevels turns raw price and size pairs into book levels, keeping at most depth of them.
+func toLevels(in [][]json.Number, depth int) []venue.Level {
+	if depth > 0 && len(in) > depth {
+		in = in[:depth]
+	}
+	out := make([]venue.Level, 0, len(in))
+	for _, l := range in {
+		if len(l) < 2 {
+			continue
+		}
+		out = append(out, venue.Level{Price: l[0].String(), Size: l[1].String()})
+	}
+	return out
+}
+
+// Trades returns the latest public trades on a market.
+func (c *Client) Trades(ctx context.Context, symbol string, limit int) ([]venue.Trade, error) {
+	var res page[fillRecord]
+	if err := c.get(ctx, "/v1/trades/"+url.PathEscape(baseSymbol(symbol))+"/fills", limitQuery(nil, limit), &res); err != nil {
+		return nil, err
+	}
+	out := make([]venue.Trade, 0, len(res.Data))
+	for _, f := range res.Data {
+		side, size := venue.Buy, f.BaseQty
+		if strings.HasPrefix(size, "-") {
+			side, size = venue.Sell, strings.TrimPrefix(size, "-")
+		}
+		out = append(out, venue.Trade{
+			Venue:  venue.Phoenix,
+			Symbol: f.MarketSymbol,
+			ID:     f.TransactionSignature,
+			Side:   side,
+			Price:  f.Price,
+			Size:   size,
+			Time:   parseTime(string(f.Timestamp)),
+		})
+	}
+	return out, nil
+}
+
+// Candles returns price candles for a market over the requested time range.
+func (c *Client) Candles(ctx context.Context, req venue.CandleRequest) ([]venue.Candle, error) {
+	q := url.Values{}
+	if req.Interval != "" {
+		q.Set("timeframe", req.Interval)
+	}
+	if !req.From.IsZero() {
+		q.Set("startTime", strconv.FormatInt(req.From.UnixMilli(), 10))
+	}
+	if !req.To.IsZero() {
+		q.Set("endTime", strconv.FormatInt(req.To.UnixMilli(), 10))
+	}
+	var res []apiCandle
+	sym := baseSymbol(req.Symbol)
+	if err := c.get(ctx, "/v1/candles/"+url.PathEscape(sym), q, &res); err != nil {
+		return nil, err
+	}
+	out := make([]venue.Candle, 0, len(res))
+	for _, k := range res {
+		vol := "0"
+		if k.Volume != nil {
+			vol = k.Volume.String()
+		}
+		out = append(out, venue.Candle{
+			Venue:    venue.Phoenix,
+			Symbol:   sym,
+			Interval: req.Interval,
+			Open:     k.Open.String(),
+			High:     k.High.String(),
+			Low:      k.Low.String(),
+			Close:    k.Close.String(),
+			Volume:   vol,
+			Start:    time.UnixMilli(k.Time).UTC(),
+		})
+	}
+	return out, nil
+}
+
+// marketStats fetches the latest price and volume numbers for a market.
+func (c *Client) marketStats(ctx context.Context, symbol string) (marketStats, error) {
+	var s marketStats
+	err := c.get(ctx, "/v1/market/"+url.PathEscape(baseSymbol(symbol))+"/stats/latest", nil, &s)
+	return s, err
+}
+
+// Ticker returns a market's current prices, volume and funding, plus the best bid and ask when available.
+func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error) {
+	s, err := c.marketStats(ctx, symbol)
+	if err != nil {
+		return venue.Ticker{}, err
+	}
+	t := venue.Ticker{
+		Venue:        venue.Phoenix,
+		Symbol:       s.Symbol,
+		Mark:         s.MarkPrice.String(),
+		Last:         s.MarkPrice.String(),
+		Index:        s.OraclePrice.String(),
+		Volume24h:    s.DayVolumeUSD.String(),
+		OpenInterest: s.OpenInterest.String(),
+		FundingRate:  s.CurrentFundingRate.String(),
+		Time:         time.Now().UTC(),
+	}
+	if ms, err := s.TimestampMs.Int64(); err == nil {
+		t.Time = time.UnixMilli(ms).UTC()
+	}
+	if ob, err := c.orderbook(ctx, symbol); err == nil {
+		if len(ob.Bids) > 0 && len(ob.Bids[0]) > 0 {
+			t.BestBid = ob.Bids[0][0].String()
+		}
+		if len(ob.Asks) > 0 && len(ob.Asks[0]) > 0 {
+			t.BestAsk = ob.Asks[0][0].String()
+		}
+	}
+	return t, nil
+}
