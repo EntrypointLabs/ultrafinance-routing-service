@@ -278,7 +278,7 @@ func marketStatus(s string) string {
 }
 
 // toMarket turns an outcome into the shared market format, with the market's 24h volume and open interest counted in
-// contracts as World gives them, and estimated in dollars at the outcome's mid price, marked extra.usdEstimated, since
+// contracts, scaled down from World's raw six-decimal units, and estimated in dollars at the outcome's mid price, marked extra.usdEstimated, since
 // World gives no dollar figures and has no last price; the dollar figures stay null without a mid. Its opening time is
 // the listing time, and extra.eventTicker and extra.eventTitle name the event, the question group, it belongs to.
 func toMarket(o outcomeRef) venue.Market {
@@ -295,10 +295,10 @@ func toMarket(o outcomeRef) venue.Market {
 		Status:                marketStatus(o.market.Status),
 		Title:                 o.market.Title,
 		ClosesAt:              unixTime(o.market.CloseTime),
-		Volume24hContracts:    venue.Metric(string(o.market.Volume24hFp)),
-		OpenInterestContracts: venue.Metric(string(o.market.OpenInterestFp)),
-		Volume24hUSD:          venue.USDProduct(string(o.market.Volume24hFp), px),
-		OpenInterestUSD:       venue.USDProduct(string(o.market.OpenInterestFp), px),
+		Volume24hContracts:    venue.Metric(contracts(o.market.Volume24hFp)),
+		OpenInterestContracts: venue.Metric(contracts(o.market.OpenInterestFp)),
+		Volume24hUSD:          venue.USDProduct(contracts(o.market.Volume24hFp), px),
+		OpenInterestUSD:       venue.USDProduct(contracts(o.market.OpenInterestFp), px),
 		ListedAt:              unixTime(o.market.OpenTime),
 		Extra: map[string]string{
 			"venueStatus":   o.market.Status,
@@ -375,8 +375,8 @@ func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error
 		BestBid:      bid,
 		BestAsk:      ask,
 		Mark:         venue.Mid(bid, ask),
-		Volume24h:    string(o.market.Volume24hFp),
-		OpenInterest: string(o.market.OpenInterestFp),
+		Volume24h:    contracts(o.market.Volume24hFp),
+		OpenInterest: contracts(o.market.OpenInterestFp),
 		Time:         time.Now().UTC(),
 	}, nil
 }

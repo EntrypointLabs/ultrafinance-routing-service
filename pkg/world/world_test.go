@@ -70,7 +70,7 @@ func (f *fakeWorld) handler() http.Handler {
 				"markets": []any{map[string]any{
 					"id": "mkt-1", "eventTicker": "EV-BTC", "title": "BTC Up", "status": "active",
 					"yesBid": 0.24, "yesAsk": "0.26", "noBid": 0.73, "noAsk": 0.77,
-					"volume24hFp": 1234.5, "openInterestFp": 99,
+					"volume24hFp": 1234500000, "openInterestFp": 99000000,
 					"accounts": map[string]any{cash: map[string]any{"marketLedger": testLedger, "yesMint": testYes, "noMint": testNo, "isInitialized": true}},
 				}},
 				"cursor": "page2",
