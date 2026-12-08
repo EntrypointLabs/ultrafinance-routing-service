@@ -493,6 +493,28 @@ func testErrorMapping(t *testing.T) {
 	}
 }
 
+// testPlainErrorMessages checks that client error messages drop the "venue: " and "auth: " package prefixes wherever they appear.
+func testPlainErrorMessages(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		path string
+		want string
+	}{
+		{name: "missing market", err: fmt.Errorf("%w: world market \"BTC\"", venue.ErrNotFound), path: "/v1/world/markets/BTC/ticker", want: `not found: world market "BTC"`},
+		{name: "wrapped", err: fmt.Errorf("jupiter: size: %w: simulation failed", venue.ErrRejected), path: "/v1/world/markets/BTC/ticker", want: "jupiter: size: rejected by venue: simulation failed"},
+		{name: "forbidden", err: auth.ErrForbidden, path: "/v1/world/markets/BTC/ticker", want: "forbidden"},
+		{name: "unknown venue", err: nil, path: "/v1/nowhere/markets/BTC/ticker", want: "not found: unknown venue nowhere"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newServer(t, &fakeClient{name: venue.World, err: tt.err})
+			_, body := do(t, srv, http.MethodGet, tt.path, "", "")
+			assert.Equal(t, tt.want, decodeError(t, body).Error.Message)
+		})
+	}
+}
+
 // testWritesRequireKeyAndValidate checks that writes need a request key and valid input.
 func testWritesRequireKeyAndValidate(t *testing.T) {
 	srv := newServer(t, &fakeClient{name: venue.Phoenix})
@@ -1119,6 +1141,7 @@ func TestWrites(t *testing.T) {
 // TestErrors checks that errors become the right status codes without leaking internal details.
 func TestErrors(t *testing.T) {
 	t.Run("mapping", testErrorMapping)
+	t.Run("plain messages", testPlainErrorMessages)
 	t.Run("server error redacted", testServerErrorRedacted)
 }
 
@@ -1411,4 +1434,33 @@ func TestAPIKeys(t *testing.T) {
 		assert.Zero(t, f.verifies.Load(), "login tokens never reach vendoring")
 		assert.Zero(t, f.ownerships.Load())
 	})
+}
+
+// TestBrowserCORS checks that any website passes the GET preflight and that only publishable key replies carry CORS headers.
+func TestBrowserCORS(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.World})
+	send := func(method, token string, headers ...string) *http.Response {
+		req, err := http.NewRequest(method, srv.URL+"/v1/world/markets", nil)
+		require.NoError(t, err)
+		req.Header.Set("Origin", "https://shop.example")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return resp
+	}
+
+	pre := send(http.MethodOptions, "", "Access-Control-Request-Method", http.MethodGet, "Access-Control-Request-Headers", "authorization")
+	assert.Equal(t, http.StatusNoContent, pre.StatusCode)
+	assert.Equal(t, "https://shop.example", pre.Header.Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, http.MethodGet, pre.Header.Get("Access-Control-Allow-Methods"))
+
+	assert.Equal(t, "https://shop.example", send(http.MethodGet, "uf_pk_live_abc").Header.Get("Access-Control-Allow-Origin"))
+	assert.Empty(t, send(http.MethodGet, "uf_sk_live_abc.secret").Header.Get("Access-Control-Allow-Origin"))
+	assert.Empty(t, send(http.MethodGet, srv.token).Header.Get("Access-Control-Allow-Origin"))
 }

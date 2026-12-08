@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/EntrypointLabs/ultrafinance-kit/auth"
 	"github.com/EntrypointLabs/ultrafinance-kit/middleware"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -24,7 +26,10 @@ type EngineConfig struct {
 	GzipThreshold  int
 }
 
-// NewEngine creates the web server with request IDs, crash recovery, request logging and compression.
+// publishableKeyPrefix starts every publishable key, the only kind a browser may use.
+const publishableKeyPrefix = "uf_pk_"
+
+// NewEngine creates the web server with request IDs, browser access for publishable keys, crash recovery, request logging and compression.
 func NewEngine(log *zap.Logger, cfg EngineConfig) (*gin.Engine, error) {
 	e := gin.New()
 	e.UseRawPath = true
@@ -36,6 +41,7 @@ func NewEngine(log *zap.Logger, cfg EngineConfig) (*gin.Engine, error) {
 	}
 	e.Use(
 		middleware.RequestID(),
+		BrowserCORS(),
 		middleware.Recovery(log),
 		middleware.RequestLoggerWithHealthPaths(log, HealthPath),
 		middleware.Gzip(cfg.GzipThreshold),
@@ -54,4 +60,18 @@ func Timeout(d time.Duration) gin.HandlerFunc {
 			c.AbortWithStatus(http.StatusGatewayTimeout)
 		}
 	}
+}
+
+// BrowserCORS lets any website read with a publishable key: preflights pass for GET, and a reply carries CORS headers only for publishable keys.
+func BrowserCORS() gin.HandlerFunc {
+	return middleware.CORS(middleware.CORSConfig{
+		Resolve: func(c *gin.Context, _ string) bool {
+			token, ok := auth.ExtractBearer(c.Request)
+			return c.Request.Method == http.MethodOptions || !ok || strings.HasPrefix(token, publishableKeyPrefix)
+		},
+		AllowedMethods: []string{http.MethodGet},
+		AllowedHeaders: []string{"Authorization", middleware.RequestIDHeader},
+		ExposedHeaders: []string{NextCursorHeader, middleware.RequestIDHeader},
+		MaxAge:         10 * time.Minute,
+	})
 }

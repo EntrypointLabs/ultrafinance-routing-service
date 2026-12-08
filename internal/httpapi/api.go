@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -223,8 +224,17 @@ func (a *API) publicError(c *gin.Context, err error) *httperror.Error {
 	case he.Status >= http.StatusInternalServerError:
 		return he
 	default:
-		return httperror.New(he.Status, he.Code, err.Error()).Wrap(err)
+		return httperror.New(he.Status, he.Code, plainMessage(err, he.Message)).Wrap(err)
 	}
+}
+
+// plainMessage turns an error into a caller message with the matched sentinel's package prefix, such as "venue: ", removed.
+func plainMessage(err error, sentinel string) string {
+	plain := sentinel
+	if _, after, ok := strings.Cut(sentinel, ": "); ok {
+		plain = after
+	}
+	return strings.ReplaceAll(strings.ReplaceAll(err.Error(), sentinel, plain), "\n", "; ")
 }
 
 // partial builds a reply listing which cancels worked and which failed.
@@ -293,7 +303,7 @@ func (a *API) client(c *gin.Context) (venue.Client, error) {
 	name := venue.Name(strings.ToLower(c.Param("venue")))
 	vc, ok := a.clients[name]
 	if !ok {
-		return nil, errors.Join(venue.ErrNotFound, errors.New("unknown venue "+string(name)))
+		return nil, fmt.Errorf("%w: unknown venue %s", venue.ErrNotFound, name)
 	}
 	return vc, nil
 }
