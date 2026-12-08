@@ -1,6 +1,6 @@
 // Ported Phoenix and Ember account layouts: program ids, PDA seeds, discriminators and instruction builders.
-// Every constant and byte layout here is copied from Ellipsis-Labs/rise-public; see doc.go for the exact paths and commit.
-// The builders are pure: they take addresses and amounts and return instructions, so tests can pin them to the source's vectors.
+// Every constant and byte layout here is copied from Ellipsis-Labs/rise-public; docs/IMPLEMENTATION.md under Phoenix
+// lists the exact paths and commit. The builders are pure, so tests can pin them to the source's vectors.
 
 package phoenix
 

@@ -294,7 +294,7 @@ func envExampleKeys(t *testing.T) []string {
 func TestEnvExampleMatchesConfig(t *testing.T) {
 	var cfg Config
 	var tags []string
-	for _, target := range []any{&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.Wallet} {
+	for _, target := range []any{&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.JupiterPM, &cfg.Wallet} {
 		params, err := env.GetFieldParams(target)
 		require.NoError(t, err)
 		for _, p := range params {

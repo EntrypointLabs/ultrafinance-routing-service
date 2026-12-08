@@ -1,7 +1,9 @@
 package venue
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -150,4 +152,55 @@ func Fetch(hc *http.Client, req *http.Request, label string, maxBytes int) (int,
 		return 0, nil, fmt.Errorf("%s response exceeds %d bytes: %w", label, maxBytes, ErrUpstream)
 	}
 	return resp.StatusCode, body, nil
+}
+
+// Endpoint is one venue HTTP API: its base address, web client, API key sent as x-api-key when set, and largest reply it accepts.
+type Endpoint struct {
+	Base     string
+	HTTP     *http.Client
+	Key      string
+	MaxBytes int
+}
+
+// CallJSON sends a request with an optional JSON body within timeout and decodes the JSON reply into out, turning a status of 300 or more into apiError's error.
+func (e Endpoint) CallJSON(ctx context.Context, name Name, timeout time.Duration, method, path string, q url.Values, in, out any, apiError func(status int, body []byte) error) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	u, err := RequestURL(e.Base, path, q)
+	if err != nil {
+		return err
+	}
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("%s: encode %s: %w", name, path, err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return fmt.Errorf("%s: build request: %w", name, RedactURLError(err))
+	}
+	req.Header.Set("Accept", "application/json")
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if e.Key != "" {
+		req.Header.Set(APIKeyHeader, e.Key)
+	}
+	status, raw, err := Fetch(e.HTTP, req, path, e.MaxBytes)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if status >= 300 {
+		return apiError(status, raw)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("%s: decode %s: %w", name, path, ErrUpstream)
+	}
+	return nil
 }

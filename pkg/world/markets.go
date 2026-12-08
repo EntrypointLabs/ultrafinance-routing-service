@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	sgo "github.com/gagliardetto/solana-go"
+	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/solana"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
@@ -22,6 +25,8 @@ const (
 	marketCashOffset  = 40
 	marketYesOffset   = 72
 	marketNoOffset    = 104
+	catalogPageSize   = 200
+	catalogStatus     = "active"
 )
 
 // marketDiscriminator is the tag at the start of every on-chain market account.
@@ -35,14 +40,16 @@ type marketAccounts struct {
 	IsInitialized bool   `json:"isInitialized"`
 }
 
-// catalogMarket is one market as listed by the World markets backend.
+// catalogMarket is one market as listed by the World markets backend, with its times in Unix seconds and the title of
+// the event it belongs to filled in from the event list.
 type catalogMarket struct {
 	ID                   string                    `json:"id"`
 	Ticker               string                    `json:"ticker"`
+	EventTicker          string                    `json:"eventTicker"`
 	Title                string                    `json:"title"`
 	Status               string                    `json:"status"`
-	CloseTime            *time.Time                `json:"closeTime"`
-	OpenTime             *time.Time                `json:"openTime"`
+	CloseTime            venue.Num                 `json:"closeTime"`
+	OpenTime             venue.Num                 `json:"openTime"`
 	YesBid               venue.Num                 `json:"yesBid"`
 	YesAsk               venue.Num                 `json:"yesAsk"`
 	NoBid                venue.Num                 `json:"noBid"`
@@ -52,13 +59,31 @@ type catalogMarket struct {
 	OpenInterestFp       venue.Num                 `json:"openInterestFp"`
 	DisputeWindowSeconds venue.Num                 `json:"disputeWindowSeconds"`
 	Accounts             map[string]marketAccounts `json:"accounts"`
+	eventTitle           string
 }
 
-// catalogPage is one page of the market list with the cursor for the next page.
+// catalogEvent is one event, the question group its markets belong to, as listed by the World markets backend.
+type catalogEvent struct {
+	Ticker string `json:"ticker"`
+	Title  string `json:"title"`
+}
+
+// catalogPage is one page of the market or event list with the cursor for the next page.
 type catalogPage struct {
 	Markets    []catalogMarket `json:"markets"`
+	Events     []catalogEvent  `json:"events"`
 	Cursor     venue.Num       `json:"cursor"`
 	NextCursor venue.Num       `json:"nextCursor"`
+}
+
+// unixTime reads a time World gives in whole Unix seconds, or returns nil when it is missing, zero or unreadable.
+func unixTime(n venue.Num) *time.Time {
+	sec, err := strconv.ParseInt(string(n), 10, 64)
+	if err != nil || sec <= 0 {
+		return nil
+	}
+	t := time.Unix(sec, 0).UTC()
+	return &t
 }
 
 // key returns the market's ID, or its ticker if it has no ID.
@@ -95,10 +120,12 @@ type catalog struct {
 	byMint   map[string]outcomeRef
 }
 
-// newCatalog builds a catalog with a YES and a NO entry for each market.
-func newCatalog(ms []catalogMarket, cashMint string) *catalog {
+// newCatalog builds a catalog with a YES and a NO entry for each market, labelling each with its event's title.
+func newCatalog(ms []catalogMarket, eventTitles map[string]string, cashMint string) *catalog {
 	cat := &catalog{markets: ms, bySymbol: map[string]outcomeRef{}, byMint: map[string]outcomeRef{}}
-	for _, m := range ms {
+	for i := range ms {
+		ms[i].eventTitle = eventTitles[ms[i].EventTicker]
+		m := ms[i]
 		a := m.Accounts[cashMint]
 		for _, o := range []outcomeRef{
 			{market: m, accounts: a, outcome: OutcomeYes, mint: a.YesMint},
@@ -113,44 +140,74 @@ func newCatalog(ms []catalogMarket, cashMint string) *catalog {
 	return cat
 }
 
-// fetchCatalog downloads every page of the market list, stopping at repeated cursors and size limits.
-func (c *Client) fetchCatalog(ctx context.Context) ([]catalogMarket, error) {
-	var all []catalogMarket
+// fetchPages downloads every page of a list of active entries, World's largest page at a time, handing each page to add,
+// which returns how many entries it held, and stops at repeated cursors and the page and entry limits.
+func (c *Client) fetchPages(ctx context.Context, path string, q url.Values, add func(catalogPage) int) error {
+	total := 0
 	cursor := ""
 	seen := map[string]bool{}
 	for range c.cfg.MaxCatalogPages {
-		q := url.Values{}
+		pq := maps.Clone(q)
+		pq.Set("status", catalogStatus)
+		pq.Set("limit", strconv.Itoa(catalogPageSize))
 		if cursor != "" {
-			q.Set("cursor", cursor)
+			pq.Set("cursor", cursor)
 		}
 		var page catalogPage
-		if err := c.getJSON(ctx, c.markets, "/api/v1/markets", q, &page); err != nil {
-			return nil, err
+		if err := c.getJSON(ctx, c.markets, path, pq, &page); err != nil {
+			return err
 		}
-		if len(all)+len(page.Markets) > c.cfg.MaxCatalogMarkets {
-			return nil, fmt.Errorf("world: catalog exceeds %d markets: %w", c.cfg.MaxCatalogMarkets, venue.ErrUpstream)
+		n := add(page)
+		if total += n; total > c.cfg.MaxCatalogMarkets {
+			return fmt.Errorf("world: %s exceeds %d entries: %w", path, c.cfg.MaxCatalogMarkets, venue.ErrUpstream)
 		}
-		all = append(all, page.Markets...)
 		seen[cursor] = true
 		next := string(page.NextCursor)
 		if next == "" {
 			next = string(page.Cursor)
 		}
-		if next == "" || seen[next] || len(page.Markets) == 0 {
-			return all, nil
+		if next == "" || seen[next] || n == 0 {
+			return nil
 		}
 		cursor = next
 	}
-	return nil, fmt.Errorf("world: catalog exceeds %d pages: %w", c.cfg.MaxCatalogPages, venue.ErrUpstream)
+	return fmt.Errorf("world: %s exceeds %d pages: %w", path, c.cfg.MaxCatalogPages, venue.ErrUpstream)
 }
 
-// loadCatalog downloads the market list and builds its lookups.
+// fetchCatalog downloads every active market.
+func (c *Client) fetchCatalog(ctx context.Context) ([]catalogMarket, error) {
+	var all []catalogMarket
+	err := c.fetchPages(ctx, "/api/v1/markets", url.Values{}, func(p catalogPage) int {
+		all = append(all, p.Markets...)
+		return len(p.Markets)
+	})
+	return all, err
+}
+
+// fetchEventTitles downloads the title of every active event, game-line events included, by event ticker.
+func (c *Client) fetchEventTitles(ctx context.Context) (map[string]string, error) {
+	titles := map[string]string{}
+	err := c.fetchPages(ctx, "/api/v1/events", url.Values{"kind": {"all"}}, func(p catalogPage) int {
+		for _, e := range p.Events {
+			titles[e.Ticker] = e.Title
+		}
+		return len(p.Events)
+	})
+	return titles, err
+}
+
+// loadCatalog downloads the market list and the event titles and builds its lookups; markets are still listed, without
+// event titles, when the event list cannot be read.
 func (c *Client) loadCatalog(ctx context.Context) (*catalog, error) {
 	ms, err := c.fetchCatalog(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return newCatalog(ms, c.cfg.CashMint), nil
+	titles, err := c.fetchEventTitles(ctx)
+	if err != nil {
+		c.log.Warn("world event titles unavailable, listing markets without them", zap.Error(err))
+	}
+	return newCatalog(ms, titles, c.cfg.CashMint), nil
 }
 
 // catalog returns the saved market list, refreshing it in the background once it is out of date.
@@ -223,10 +280,10 @@ func marketStatus(s string) string {
 // toMarket turns an outcome into the shared market format, with the market's 24h volume and open interest counted in
 // contracts as World gives them, and estimated in dollars at the outcome's mid price, marked extra.usdEstimated, since
 // World gives no dollar figures and has no last price; the dollar figures stay null without a mid. Its opening time is
-// the listing time.
+// the listing time, and extra.eventTicker and extra.eventTitle name the event, the question group, it belongs to.
 func toMarket(o outcomeRef) venue.Market {
 	a := o.accounts
-	px := mid(o.bidAsk())
+	px := venue.Mid(o.bidAsk())
 	m := venue.Market{
 		Venue:                 venue.World,
 		Symbol:                o.symbol(),
@@ -237,12 +294,12 @@ func toMarket(o outcomeRef) venue.Market {
 		LotSize:               "0.000001",
 		Status:                marketStatus(o.market.Status),
 		Title:                 o.market.Title,
-		ClosesAt:              o.market.CloseTime,
+		ClosesAt:              unixTime(o.market.CloseTime),
 		Volume24hContracts:    venue.Metric(string(o.market.Volume24hFp)),
 		OpenInterestContracts: venue.Metric(string(o.market.OpenInterestFp)),
 		Volume24hUSD:          venue.USDProduct(string(o.market.Volume24hFp), px),
 		OpenInterestUSD:       venue.USDProduct(string(o.market.OpenInterestFp), px),
-		ListedAt:              o.market.OpenTime,
+		ListedAt:              unixTime(o.market.OpenTime),
 		Extra: map[string]string{
 			"venueStatus":   o.market.Status,
 			"marketId":      o.market.key(),
@@ -253,6 +310,12 @@ func toMarket(o outcomeRef) venue.Market {
 			"marketLedger":  a.MarketLedger,
 			"isInitialized": fmt.Sprint(a.IsInitialized),
 		},
+	}
+	if o.market.EventTicker != "" {
+		m.Extra["eventTicker"] = o.market.EventTicker
+	}
+	if o.market.eventTitle != "" {
+		m.Extra["eventTitle"] = o.market.eventTitle
 	}
 	if m.Volume24hUSD != nil || m.OpenInterestUSD != nil {
 		m.Extra["usdEstimated"] = "true"
@@ -311,19 +374,11 @@ func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error
 		Symbol:       symbol,
 		BestBid:      bid,
 		BestAsk:      ask,
-		Mark:         mid(bid, ask),
+		Mark:         venue.Mid(bid, ask),
 		Volume24h:    string(o.market.Volume24hFp),
 		OpenInterest: string(o.market.OpenInterestFp),
 		Time:         time.Now().UTC(),
 	}, nil
-}
-
-// mid returns the price halfway between the bid and ask, or empty if either is missing.
-func mid(bid, ask string) string {
-	if bid == "" || ask == "" {
-		return ""
-	}
-	return venue.Ratio(venue.AddDecimal(bid, ask), "2")
 }
 
 // Trades is not supported by World and always returns an unsupported error.

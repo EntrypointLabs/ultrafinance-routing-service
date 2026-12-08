@@ -1,10 +1,7 @@
-// Tests for the Jupiter venue against an httptest fake of the Jupiter API built
-// from the documented Swap V2 build, Swap V1 quote and swap, and price reply
-// shapes, a fake Solana client that records the transaction and Policy it would
-// sign, and a fake spot fee source. The fake prices quotes honestly from its own
-// price table and builds swaps holding a real Jupiter route instruction, which
-// tests can tamper with. Swap tests run against both swap APIs. No test calls
-// Jupiter or a Solana RPC.
+// Tests for the Jupiter venue against an httptest fake of the Jupiter API, a fake Solana client that records
+// the transaction and Policy it would sign, and a fake spot fee source. The fake prices quotes honestly and builds
+// swaps holding a real Jupiter route instruction, which tests can tamper with. Swap tests run against both swap APIs.
+// No test calls Jupiter or a Solana RPC.
 
 package jupiter
 

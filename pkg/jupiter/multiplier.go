@@ -1,7 +1,5 @@
-// xStock multipliers. Stocks, and any other catalog token whose Token-2022 mint carries the Scaled UI Amount
-// extension, show shares: raw units times a multiplier read from each mint over RPC, cached for
-// JUPITER_MULTIPLIER_TTL and reread once a scheduled change takes effect or the catalog changes.
-// Trades and quotes take the effective multiplier, are paused for JUPITER_MULTIPLIER_PAUSE around a change, and are
+// xStock multipliers: scaled Token-2022 tokens show shares, raw units times a multiplier read from each mint over RPC
+// and cached for JUPITER_MULTIPLIER_TTL. Trades and quotes are paused for JUPITER_MULTIPLIER_PAUSE around a change and
 // refused when the chain cannot be read or disagrees with the Price API's scaledUiConfig. Unscaled tokens are always 1.
 
 package jupiter

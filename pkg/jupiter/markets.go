@@ -1,7 +1,5 @@
-// Spot markets: every catalog token paired with USDC, named like NVDAx/USDC.
-// Market details come from the catalog, with each token's volume, liquidity and listing time and each scaled token's
-// multiplier; tickers use USD prices per token or share from Jupiter's Price API, fetched for every token asked
-// about so far in batches and cached.
+// Spot markets: every catalog token paired with USDC, named like NVDAx/USDC, with details from the catalog and
+// tickers from Jupiter's Price API, fetched in batches for every token asked about so far and cached.
 // Jupiter has no order book or trade history, so those calls are unsupported.
 
 package jupiter

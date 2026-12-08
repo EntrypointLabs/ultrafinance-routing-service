@@ -1,6 +1,6 @@
 # ultrafinance-routing-service
 
-Trading-terminal backend that routes market data, account queries and order flow to World (world.xyz), Phoenix (phoenix.trade), Hyperliquid and Jupiter (jup.ag spot swaps on Solana, including xStocks) behind one REST API.
+Trading-terminal backend that routes market data, account queries and order flow to World (world.xyz), Phoenix (phoenix.trade), Hyperliquid Jupiter (jup.ag spot swaps on Solana, including xStocks) and Jupiter prediction markets (`jupiter_pm`) behind one REST API.
 
 ## Run
 
@@ -26,7 +26,7 @@ The running service serves the API reference at `/docs` and the spec at `/docs/o
 
 ## REST endpoints
 
-`{venue}` is one of `world`, `phoenix`, `hyperliquid`, `jupiter`. Symbols may contain `:` or `-`; URL-encode them (`xyz%3ATSLA`). Prices and sizes are decimal strings.
+`{venue}` is one of `world`, `phoenix`, `hyperliquid`, `jupiter`, `jupiter_pm`. Symbols may contain `:` or `-`; URL-encode them (`xyz%3ATSLA`). Prices and sizes are decimal strings.
 
 | Method | Path | Access | Notes |
 | --- | --- | --- | --- |
@@ -64,11 +64,13 @@ Each principal (token issuer and subject) gets `RATE_LIMIT_RPS` requests per sec
 
 Numeric fields (`size`, `price`, `leverage`, `slippage`, `takeProfit`, `stopLoss`) must be plain positive decimals matching `^\d{1,20}(\.\d{1,18})?$`; exponents, signs, fractions and longer values are rejected with `400`.
 
-On World, `size` means different things by side: for a buy it is the amount of cash to spend, for a sell it is the number of outcome shares to sell. The signed transaction is simulated first and refused unless the user receives at least the quoted output less slippage and spends no more than `size` of the input mint. A confirmed World order returns `status: filled` with `filled` and `filledAvg` empty, because only the minimum output is guaranteed; read the actual amounts from the account balances.
+On World, `size` means different things by side: for a buy it is the amount of cash to spend, for a sell it is the number of outcome shares to sell. The signed transaction is simulated first and refused unless the user receives at least the quoted output less slippage and spends no more than `size` of the input mint. A confirmed World order returns `status: filled` with `filled` and `filledAvg` empty, because only the minimum output is guaranteed; read the actual amounts from the account balances. World orders are signed by the user and handed to World's Lander, which adds World's co-signature and sends them; we confirm them on our own RPC. The catalog lists World's active markets, each carrying `extra.eventTicker` and, when World's event list gives one, `extra.eventTitle`.
 
 On Jupiter, the catalog mirrors what Jupiter offers: every token Jupiter's Tokens API tags `verified`, plus every xStock in xStocks' public asset list (`GET /public/assets?network=Solana`) that Jupiter knows. xStocks are kind `stock` and everything else `crypto`; USDC itself, tokens without decimals and tokens Jupiter gives no price or no liquidity (no USDC route) are left out, as are symbols unsafe in a market name. Every Token-2022 mint is read on chain, and any token with the Scaled UI Amount extension is shown in shares like a stock. Symbols are unique: on a clash the xStock wins, then a static fallback token, then the more liquid token, and the clash is logged; the 32 static fallback tokens keep their symbols (`WIF`, not Jupiter's `$WIF`). The list is refetched every `JUPITER_CATALOG_REFRESH`; a failed refresh, or one that would drop more than 20% of the list, is logged and the last good list kept. Until the first fetch succeeds the static fallback is served, and once the last good list is older than `JUPITER_CATALOG_MAX_AGE` only static fallback tokens can be quoted or traded. `JUPITER_TOKENS` fixes the catalog instead. Every market is a catalog token against USDC (`NVDAx/USDC`) and only market orders are accepted; limit orders and cancels return `501`. As on World, a buy `size` is USDC to spend and a sell `size` is tokens to sell, and the swap is simulated and refused unless the user receives at least the quoted output less slippage and spends no more than `size`. Crypto amounts are raw token units over decimals. xStocks are shown in shares, as xStocks advise: the ticker price is per share, a sell `size` is shares (turned into raw units by dividing by the mint's Scaled UI Amount multiplier, rounding down), and quotes and balances come back in shares; stock markets carry `extra.units` `shares` and `extra.multiplier`. The multiplier is read from the mint on chain (the new multiplier once its effective time has passed), cached for `JUPITER_MULTIPLIER_TTL`, and checked against the Price API's `scaledUiConfig`; a stock whose multiplier cannot be read or disagrees is refused, and stock trades and quotes are refused with `422` from `JUPITER_MULTIPLIER_PAUSE` before to the same after a scheduled multiplier change. Ledger quantities the wallet service records from chain balance changes stay in raw units. Each swap carries the business's spot fee as Jupiter's platform fee in USDC (taken from the USDC paid in on a buy, from the USDC paid out on a sell), rounded down to whole basis points and paid to the USDC account of `JUPITER_FEE_OWNER`; quotes show it as `fee` (USDC) and `feeBps`. The fee comes from a spot fee source per account, which nothing provides yet, so swaps carry no fee until the wallet service names one.
 
 Swaps go through Jupiter's Swap V2 router path by default (`JUPITER_SWAP_API=v2`): one `GET /swap/v2/build` call quotes the swap and returns its raw instructions, lookup tables and blockhash, and the routing service assembles the transaction itself, signs it through the wallet service and sends it through its own Solana RPC, so Jupiter never lands or holds anything. Every returned instruction must call an allowed program with the user as the only signer, a tip or any compute budget instruction other than one compute unit price is refused, the price is capped at `JUPITER_MAX_COMPUTE_UNIT_PRICE`, the compute unit limit is 1.2 times what a dry run of the swap uses, and the price is capped again so the priority fee stays within `JUPITER_MAX_PRIORITY_FEE_LAMPORTS`. The Meta-Aggregator path (`/order` and `/execute`) is not used because Jupiter lands those transactions itself and pays integrators only through its referral program. The fee model is unchanged: `platformFeeBps` with `feeAccount`, the USDC account of `JUPITER_FEE_OWNER`. `JUPITER_SWAP_API=v1` switches back to the deprecated Swap V1 (`/swap/v1/quote` and `/swap/v1/swap`); it is a short-lived fallback to be removed once V2 has run cleanly on mainnet. Both paths run the same quote, price, fee, route instruction and Policy checks.
+
+On Jupiter prediction markets (`jupiter_pm`), markets have World's shape: each binary market is a `<marketId>:YES` and a `<marketId>:NO` outcome priced in USDC, with `extra.eventId`, `extra.eventTitle` and `extra.marketTitle` to group questions under events. `GET /markets` lists the `JUPITER_PM_MAX_CATALOG_EVENTS` busiest Polymarket events; any other market is still readable and tradable by symbol. A buy `size` is USDC to deposit (Jupiter's minimum is $5), a sell `size` is contracts sold from the account's position; only market orders. Quotes need `account`, because Jupiter builds the order to price it. The transaction only opens an order account that Jupiter's keepers fill later, so a confirmed order returns `status: open` with `orderId` set to the order account, and it shows in open orders until filled. Cancels, order history, fills, trades and candles return `501`. Endpoints, checks and the on-chain addresses are in `docs/IMPLEMENTATION.md`.
 
 On Hyperliquid, `leverage` on an order is rejected with `400`; set leverage on the account separately before placing the order.
 
@@ -120,7 +122,7 @@ Every response carries an `X-Request-ID` header, echoing the request's own when 
 
 ### Solana signing
 
-Jupiter, World and Phoenix transactions are signed through `POST {WALLET_URL}/internal/v1/apps/{app_id}/customers/{customer_id}/solana/sign`, which checks each order against the business's market rules. Besides the transaction, the body names the order: `market` is our market symbol, the same one used in `/v1/{venue}/markets/{symbol}` (Jupiter `NVDAx/USDC`, World the outcome symbol, Phoenix the perp symbol), so the vendoring catalog's `market.symbol` must hold exactly that text for the venue. A Jupiter or World buy sends `notional_usdc` as the USDC (or CASH) it spends, a sell `"0"`; a Phoenix order sends `leverage`, plus `reduce_only: true` when it only closes. Cancels and collateral moves send none of these.
+Jupiter, Jupiter prediction market (venue `jupiter_pm`), World and Phoenix transactions are signed through `POST {WALLET_URL}/internal/v1/apps/{app_id}/customers/{customer_id}/solana/sign`, which checks each order against the business's market rules. Besides the transaction, the body names the order: `market` is our market symbol, the same one used in `/v1/{venue}/markets/{symbol}` (Jupiter `NVDAx/USDC`, World and Jupiter prediction markets the outcome symbol such as `POLY-559661:YES`, Phoenix the perp symbol), so the vendoring catalog's `market.symbol` must hold exactly that text for the venue. A Jupiter, Jupiter prediction market or World buy sends `notional_usdc` as the USDC (or CASH) it spends, a sell `"0"`; a Phoenix order sends `leverage`, plus `reduce_only: true` when it only closes. Cancels and collateral moves send none of these.
 
 ### Errors
 
@@ -181,7 +183,7 @@ Every variable has a default except `AUTH_USER_ISSUER` and `AUTH_USER_JWKS_URL`.
 
 ### Upstream failover
 
-Each upstream (Solana RPC, World markets proxy, World order proxy, Phoenix API, Hyperliquid API, Jupiter API) has a `*_URL` primary and a `*_FALLBACK_URLS` list that defaults to the public endpoint. When the primary is unset, unreachable or answers `429`, `502`, `503` or `504`, the request moves to the next endpoint, and a failed endpoint is skipped for `UPSTREAM_COOLDOWN`. `HTTP_CLIENT_TIMEOUT` bounds the whole attempt across endpoints. Reads are additionally cut off per endpoint after `UPSTREAM_ATTEMPT_TIMEOUT`, so a primary that accepts the connection and then hangs fails over within the same request; writes are not, so an order is never cut off mid-flight. An empty `*_FALLBACK_URLS` falls back to the public default; to run without a public fallback, set it to the primary.
+Each upstream (Solana RPC, World markets API, World order API, Phoenix API, Hyperliquid API, Jupiter API, Jupiter prediction market API) has a `*_URL` primary and a `*_FALLBACK_URLS` list that defaults to the public endpoint. When the primary is unset, unreachable or answers `429`, `502`, `503` or `504`, the request moves to the next endpoint, and a failed endpoint is skipped for `UPSTREAM_COOLDOWN`. `HTTP_CLIENT_TIMEOUT` bounds the whole attempt across endpoints. Reads are additionally cut off per endpoint after `UPSTREAM_ATTEMPT_TIMEOUT`, so a primary that accepts the connection and then hangs fails over within the same request; writes are not, so an order is never cut off mid-flight. An empty `*_FALLBACK_URLS` falls back to the public default; to run without a public fallback, set it to the primary. `WORLD_MARKETS_FALLBACK_URLS` has no default, because the public World proxy never receives the key; it is `WORLD_PUBLIC_MARKETS_URL`, used only without a key.
 
 - URLs may carry a base path and query, so provider URLs with keys work (Helius `https://mainnet.helius-rpc.com/?api-key=...`, Alchemy `https://solana-mainnet.g.alchemy.com/v2/<key>`). Request paths are appended to the base path and the base query is sent with every request. Userinfo and fragments are rejected at startup.
 - Errors and logs never contain the full upstream URL: transport errors are reduced to the operation plus scheme and host, so keys in the path or query are not leaked.
@@ -299,12 +301,15 @@ Two separate instances, each with its own settings. Business counts rate limits,
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `WORLD_MARKETS_URL` | (empty) | primary markets proxy; empty means use the fallbacks only |
-| `WORLD_MARKETS_FALLBACK_URLS` | `https://markets-api-proxy.world-xyz.workers.dev` |  |
-| `WORLD_ORDER_URL` | (empty) | primary order proxy; empty means use the fallbacks only |
-| `WORLD_ORDER_FALLBACK_URLS` | `https://aggregator-api-proxy.world-xyz.workers.dev` |  |
+| `WORLD_MARKETS_URL` | `https://api.world.xyz` | World's Metadata API, used for markets, events and positions when `WORLD_API_KEY` is set |
+| `WORLD_MARKETS_FALLBACK_URLS` | (empty) | further keyed markets hosts; with a key every one must be on `world.xyz` |
+| `WORLD_PUBLIC_MARKETS_URL` | `https://markets-api-proxy.world-xyz.workers.dev` | public markets proxy, used only when `WORLD_API_KEY` is empty and never sent the key; empty means keyless reads go to `WORLD_MARKETS_URL`, which answers 403 without a key |
+| `WORLD_ORDER_URL` | (empty) | primary order API; empty means use the fallbacks only |
+| `WORLD_ORDER_FALLBACK_URLS` | `https://quote-api.world.xyz` | World's Order API; the old `aggregator-api-proxy` answers 404 |
+| `WORLD_LANDER_URL` | `https://lander.world.xyz` | World's Lander, which adds World's co-signature and sends every order |
+| `WORLD_LANDER_SIGNERS` | (empty) | comma-separated Lander co-signer keys an order may name. Required for orders: while it is empty, quotes and orders answer `503 not_configured`, and a co-signer not listed refuses the order before it is signed |
 | `WORLD_ORIGIN` | `https://world.xyz` |  |
-| `WORLD_API_KEY` | (empty) | sent as `x-api-key` on markets and order requests; required for World, which answers 401 without it. A key already carried in `WORLD_*_URL` still works, but prefer this |
+| `WORLD_API_KEY` | (empty) | sent as `x-api-key` on markets, order and Lander requests, and only to hosts on `world.xyz`: with a key set, the service refuses to start if any markets, order or Lander URL is elsewhere. With it, account state reads positions from World's `GET /api/v1/positions`, which includes resolved positions awaiting payout. Without it quotes and orders answer `503 not_configured`, markets, ticker and order book come from `WORLD_PUBLIC_MARKETS_URL`, and account state reads positions from the wallet's on-chain outcome tokens in the active catalog; a 401 or 403 from World is also `503 not_configured`. A key already carried in `WORLD_*_URL` still works, but prefer this |
 | `WORLD_CASH_MINT` | `CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH` |  |
 | `WORLD_PREDICT_PROGRAM_ID` | `prediCtPZCttYMvm2W3PtxmMxLmT1dtN7riU6Cxh6tM` |  |
 | `WORLD_DFLOW_PROGRAM_ID` | `DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH` |  |
@@ -360,6 +365,24 @@ Two separate instances, each with its own settings. Business counts rate limits,
 | `JUPITER_MAX_PRICE_DEVIATION_BPS` | `200` | how far below the cached Price API value a quote may pay out; a token with no cached price cannot be swapped |
 | `JUPITER_MULTIPLIER_TTL` | `30s` | how long xStock multipliers read from chain are reused; they are reread as soon as a scheduled change takes effect |
 | `JUPITER_MULTIPLIER_PAUSE` | `15m` | xStock trades and quotes are refused from this long before to this long after a scheduled multiplier change |
+
+### Jupiter prediction markets
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `JUPITER_PM_API_URL` | (empty) | primary Prediction Market API; empty means use the fallbacks only. The key is `JUPITER_API_KEY` |
+| `JUPITER_PM_API_FALLBACK_URLS` | `https://api.jup.ag/prediction/v1` |  |
+| `JUPITER_PM_PROGRAM_ID` | `3ZZuTbwC6aJbvteyVxXUS7gtFYdf7AuXeitx6VyvjvUp` | the prediction program, read from mainnet; the only non-token program an order may call |
+| `JUPITER_PM_AUTHORITY` | `AJooF3xRkSx1PUC5Y9dNZHy9LMHcx5xKhPxj4iW4jepf` | Jupiter's order authority that co-signs every order, read from mainnet; the only signer allowed besides the user |
+| `JUPITER_PM_CATALOG_TTL` | `60s` |  |
+| `JUPITER_PM_CATALOG_PAGE_EVENTS` | `20` | events per catalog page; 20 events with their markets are about 2 MB |
+| `JUPITER_PM_MAX_CATALOG_EVENTS` | `100` | how many of the busiest events `GET /markets` lists |
+| `JUPITER_PM_MAX_POSITIONS` | `500` | an account with more positions or orders is refused rather than shown in part |
+| `JUPITER_PM_MAX_RESPONSE_BYTES` | `8388608` |  |
+| `JUPITER_PM_MAX_SLIPPAGE_BPS` | `300` | an order whose fill price (`maxBuyPriceUsd` / `minSellPriceUsd` in Jupiter's reply) is more than this worse than the fresh ask / bid is refused with a 422 before signing |
+| `JUPITER_PM_MAX_COMPUTE_UNIT_PRICE` | `2000000` |  |
+| `JUPITER_PM_MAX_SOL_SPEND_LAMPORTS` | `50000000` |  |
+| `JUPITER_PM_HTTP_TIMEOUT` | `10s` |  |
 
 ### Hyperliquid
 

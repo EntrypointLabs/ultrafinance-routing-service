@@ -1,8 +1,6 @@
-// Checks on the Jupiter instruction inside a swap transaction. Jupiter builds
-// the transaction, so before it is signed we decode its one route instruction
-// with the program's Anchor layouts and refuse it unless the amount in, the
-// minimum out, the slippage and the platform fee rate it hands the program to
-// enforce on chain are the ones we approved.
+// Checks on the Jupiter instruction inside a swap transaction. Before it is signed we decode its one route instruction
+// with the program's Anchor layouts and refuse it unless the amount in, the minimum out, the slippage and the platform
+// fee rate it hands the program to enforce on chain are the ones we approved.
 
 package jupiter
 

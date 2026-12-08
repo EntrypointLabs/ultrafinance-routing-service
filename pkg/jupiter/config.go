@@ -1,8 +1,7 @@
 // Jupiter settings read from JUPITER_* environment variables, with defaults.
-// Validate checks the API addresses, which swap API version is used, program ID, slippage, limits, the price
-// impact and price deviation caps, the multiplier cache and pause, the fee wallet and fee cap, the live catalog's
-// refresh interval, maximum age and xStocks address, and the static token catalog, which JUPITER_TOKENS may replace
-// with a JSON list of tokens that also turns the live catalog off.
+// Validate checks the API addresses, swap API version, program ID, slippage, limits, price caps, the multiplier cache
+// and pause, the fee wallet and fee cap, the live catalog's settings and the static token catalog, which JUPITER_TOKENS
+// may replace with a JSON list of tokens that also turns the live catalog off.
 
 package jupiter
 

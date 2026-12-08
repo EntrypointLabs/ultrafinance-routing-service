@@ -1,3 +1,6 @@
+// Package httpapi serves the routing service's REST API: API maps each route to its venue client, checks the request
+// and turns venue errors into the shared JSON error shape, while NewEngine and NewGuards add request ids, logs, gzip,
+// the sign-in check, rate limits and the Idempotency-Key replay store that every write goes through.
 package httpapi
 
 import (
@@ -314,7 +317,7 @@ func (a *API) venues(c *gin.Context) {
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param limit query int false "Markets per page, 1 to PAGE_MAX_LIMIT (default 1000); omit for the whole list" minimum(1)
 // @Param cursor query string false "X-Next-Cursor from the previous page; omit for the first page"
 // @Success 200 {array} venue.Market
@@ -372,7 +375,7 @@ func pageMarkets(ms []venue.Market, cursor string, limit int) ([]venue.Market, s
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Success 200 {object} venue.Market
 // @Failure 400 {object} httperror.Response "Invalid input"
@@ -401,7 +404,7 @@ func (a *API) market(c *gin.Context) {
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Param depth query int false "Levels per side, 1 to ORDERBOOK_MAX_DEPTH (default 500); defaults to ORDERBOOK_DEFAULT_DEPTH (default 20)" minimum(1)
 // @Success 200 {object} venue.OrderBook
@@ -435,7 +438,7 @@ func (a *API) orderBook(c *gin.Context) {
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Param limit query int false "Number of trades, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
 // @Success 200 {array} venue.Trade
@@ -469,7 +472,7 @@ func (a *API) trades(c *gin.Context) {
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Param interval query string true "Candle interval, in the venue's own format (for example 1m)"
 // @Param from query string false "Window start as unix seconds or RFC3339; defaults to to minus CANDLE_DEFAULT_LOOKBACK (default 24h)"
@@ -516,7 +519,7 @@ func (a *API) candles(c *gin.Context) {
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Success 200 {object} venue.Ticker
 // @Failure 400 {object} httperror.Response "Invalid input"
@@ -545,7 +548,7 @@ func (a *API) ticker(c *gin.Context) {
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Success 200 {object} venue.AccountState
 // @Failure 400 {object} httperror.Response "Invalid input"
@@ -575,7 +578,7 @@ func (a *API) accountState(c *gin.Context) {
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Success 200 {array} venue.Order
 // @Failure 400 {object} httperror.Response "Invalid input"
@@ -605,7 +608,7 @@ func (a *API) openOrders(c *gin.Context) {
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param limit query int false "Number of orders, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
 // @Success 200 {array} venue.Order
@@ -636,7 +639,7 @@ func (a *API) orderHistory(c *gin.Context) {
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param limit query int false "Number of fills, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
 // @Success 200 {array} venue.Fill
@@ -668,7 +671,7 @@ func (a *API) fills(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param request body venue.PlaceOrderRequest true "Order to price"
 // @Success 200 {object} venue.Quote
 // @Failure 400 {object} httperror.Response "Invalid input"
@@ -700,7 +703,7 @@ func (a *API) quote(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
 // @Param request body venue.PlaceOrderRequest true "Order to place"
 // @Success 200 {object} venue.OrderResult
@@ -738,7 +741,7 @@ func (a *API) placeOrder(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
 // @Param request body venue.CancelOrderRequest true "Order to cancel; orderId or clientId is required"
 // @Success 200 {object} venue.OrderResult
@@ -778,7 +781,7 @@ func (a *API) cancelOrder(c *gin.Context) {
 // @Tags orders
 // @Produce json
 // @Security BearerAuth
-// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter)
+// @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
 // @Param symbol query string false "Only cancel orders in this market"

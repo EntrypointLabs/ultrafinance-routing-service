@@ -1,9 +1,6 @@
-// Package signer names what needs signing and by whom: Solana transactions by a Solana signer, a customer's
-// Hyperliquid trading actions by the wallet service, which holds the customer's wallet and says which builder fee
-// the customer's orders carry, and typed data by an EVM signer, which the wallet service uses for its own wallets. A SpotFeeSource
-// names the spot fee a customer's swaps carry. Unconfigured stands in for any of them until one is
-// wired, so writes fail with ErrNotConfigured instead of signing anything.
-
+// Package signer says who signs what: Solana transactions by a Solana signer, a customer's Hyperliquid actions by the
+// wallet service, which also names the builder fee, and typed data by an EVM signer. A SpotFeeSource names the spot fee
+// a customer's swaps carry. Unconfigured stands in for any of them, so writes fail with ErrNotConfigured until one is wired.
 package signer
 
 import (

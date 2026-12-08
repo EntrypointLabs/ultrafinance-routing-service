@@ -1,8 +1,6 @@
-// Client wires the Jupiter API and its configured swap API version, the token catalog, the price cache, the stock
-// multiplier cache, the Solana client, the spot fee source and the second price sources together. New indexes the
-// catalog by market symbol and mint, derives the fee wallet's USDC account, picks Swap V2 or the deprecated Swap V1 and
-// builds a failover HTTP client for the API from the configured URLs and one for the xStocks API.
-
+// Package jupiter is the Jupiter spot venue. Client wires the Jupiter API and its configured swap API version, the token
+// catalog, the price and stock multiplier caches, the Solana client, the spot fee source and the second price sources;
+// New indexes the catalog, derives the fee wallet's USDC account and builds failover HTTP clients for both APIs.
 package jupiter
 
 import (
@@ -54,10 +52,10 @@ type MidSource interface {
 // Client talks to the Jupiter API and the Solana network, charging each account's spot fee when it has one.
 type Client struct {
 	cfg         Config
-	jup         endpoint
+	jup         venue.Endpoint
 	api         swapAPI
-	jupCatalog  endpoint
-	xstocks     endpoint
+	jupCatalog  venue.Endpoint
+	xstocks     venue.Endpoint
 	sol         solanaAPI
 	fees        signer.SpotFeeSource
 	feeAccount  string
@@ -85,14 +83,14 @@ func New(cfg Config, h venue.HTTP, sol *solana.Client, fees signer.SpotFeeSource
 	if err != nil {
 		return nil, err
 	}
-	c.jup = endpoint{base: base, http: hc, key: cfg.APIKey, maxBytes: cfg.MaxResponseBytes}
+	c.jup = venue.Endpoint{Base: base, HTTP: hc, Key: cfg.APIKey, MaxBytes: cfg.MaxResponseBytes}
 	c.jupCatalog = c.jup
-	c.jupCatalog.maxBytes = cfg.CatalogMaxBytes
+	c.jupCatalog.MaxBytes = cfg.CatalogMaxBytes
 	xbase, xhc, err := h.Client("xstocks api", cfg.XStocksURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	c.xstocks = endpoint{base: xbase, http: xhc, maxBytes: cfg.CatalogMaxBytes}
+	c.xstocks = venue.Endpoint{Base: xbase, HTTP: xhc, MaxBytes: cfg.CatalogMaxBytes}
 	c.priceMaxAge = h.MaxPriceAge()
 	if c.feeAccount, err = cfg.feeAccount(); err != nil {
 		return nil, fmt.Errorf("jupiter: fee account: %w", err)

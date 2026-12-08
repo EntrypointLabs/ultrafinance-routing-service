@@ -1,6 +1,5 @@
-// Builds every .sql file of this directory into the program with go:embed and returns them as the list the
-// bun migrator applies in file name order. It never opens a database connection itself.
-
+// Package migrations builds every .sql file of this directory into the program with go:embed and returns them as the
+// list the bun migrator applies in file name order. It never opens a database connection itself.
 package migrations
 
 import (

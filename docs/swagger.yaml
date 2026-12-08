@@ -200,12 +200,14 @@ definitions:
     - phoenix
     - hyperliquid
     - jupiter
+    - jupiter_pm
     type: string
     x-enum-varnames:
     - World
     - Phoenix
     - Hyperliquid
     - Jupiter
+    - JupiterPM
   venue.Order:
     properties:
       clientId:
@@ -417,8 +419,9 @@ definitions:
 info:
   contact: {}
   description: Routes market data, account queries and order flow to World, Phoenix,
-    Hyperliquid and Jupiter behind one REST API. Every route except /healthz and /docs
-    needs a Bearer JWT; send it as "Bearer <token>" in the Authorization header.
+    Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every
+    route except /healthz and /docs needs a Bearer JWT; send it as "Bearer <token>"
+    in the Authorization header.
   title: UltraFinance Routing Service API
   version: "1.0"
 paths:
@@ -455,6 +458,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -595,6 +599,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -677,6 +682,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -780,6 +786,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -853,6 +860,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1069,6 +1077,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1147,6 +1156,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1216,6 +1226,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1301,6 +1312,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1375,6 +1387,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1443,6 +1456,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1522,6 +1536,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1621,6 +1636,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true
@@ -1720,6 +1736,7 @@ paths:
         - phoenix
         - hyperliquid
         - jupiter
+        - jupiter_pm
         in: path
         name: venue
         required: true

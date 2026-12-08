@@ -144,6 +144,14 @@ func Ratio(num, den string) string {
 	return TrimDecimal(n.Quo(n, d).FloatString(8))
 }
 
+// Mid returns the price halfway between bid and ask, or empty if either is missing.
+func Mid(bid, ask string) string {
+	if bid == "" || ask == "" {
+		return ""
+	}
+	return Ratio(AddDecimal(bid, ask), "2")
+}
+
 // TrimDecimal removes trailing zeros and a trailing decimal point.
 func TrimDecimal(s string) string {
 	if strings.Contains(s, ".") {

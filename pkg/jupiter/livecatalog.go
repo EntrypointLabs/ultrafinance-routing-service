@@ -1,15 +1,7 @@
-// Live token catalog: every token Jupiter's Tokens API tags verified plus every xStock from xStocks' public asset
-// list, each cross-checked against Jupiter's token data. A token is listed only if Jupiter gives it decimals, a price
-// and liquidity, the sign it has a USDC route; USDC itself is left out. xStocks are kind stock, the rest crypto, and
-// every Token-2022 mint is read on chain to see whether it carries the Scaled UI Amount extension. Symbols stay
-// unique: on a clash the xStock wins, then a static fallback token, then the one with more liquidity. Each dropped
-// token (a symbol clash or an unusable symbol) is logged only when it first appears or changes, and every refresh
-// logs one summary line with the counts. Static fallback mints keep their fallback symbol so existing market names
-// never change.
-//
-// RunCatalog refreshes the list every JUPITER_CATALOG_REFRESH. A failed refresh keeps the last good list, as does a
-// refresh that would drop more than 20% of it. Once the list is older than JUPITER_CATALOG_MAX_AGE, quotes and orders
-// in tokens outside the static fallback fail closed and their markets show as closed.
+// Live token catalog: Jupiter-verified tokens plus every xStock, each checked against Jupiter's token data and
+// listed only with decimals, a price and liquidity. Symbols stay unique, with xStocks winning a clash.
+// RunCatalog refreshes it every JUPITER_CATALOG_REFRESH and keeps the last good list on a failed or shrinking refresh.
+// The rules are in docs/IMPLEMENTATION.md under Jupiter spot.
 
 package jupiter
 

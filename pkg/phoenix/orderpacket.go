@@ -1,8 +1,7 @@
 // Reads the order packet inside a Phoenix place_market_order, place_limit_order or place_limit_order_with_conditionals
 // instruction, and the trigger legs of the last, of a place_attached_conditional_order or of a place_position_conditional_order.
-// The Borsh layouts are copied from rise-public's rust/ix/src/order_packet.rs (matching ts/src/primitives/OrderPacket/codec.ts)
-// and from rust/ix/src/conditional_order.rs's PlaceAttachedConditionalOrderData, PlacePositionConditionalOrderData and
-// PlaceLimitOrderWithConditionalsData (order packet, slot u64, then the greater and less trigger options).
+// The Borsh layouts are copied from rise-public's rust/ix/src/order_packet.rs and rust/ix/src/conditional_order.rs;
+// docs/IMPLEMENTATION.md under Phoenix lists the exact paths and commit.
 
 package phoenix
 

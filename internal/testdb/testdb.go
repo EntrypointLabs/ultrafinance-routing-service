@@ -1,7 +1,6 @@
-// Test helper for a real Postgres. New reads POSTGRES_TEST_DSN (skipping the test when it is not set), creates a
-// database with a random name, applies only the routing service's own migrations and drops the database when the
-// test ends, so tests prove routing needs nothing from the business database.
-
+// Package testdb is a test helper for a real Postgres. New reads POSTGRES_TEST_DSN (skipping the test when it is not
+// set), creates a database with a random name, applies only the routing service's own migrations and drops the database
+// when the test ends, so tests prove routing needs nothing from the business database.
 package testdb
 
 import (

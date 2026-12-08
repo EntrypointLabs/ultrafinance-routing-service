@@ -1,6 +1,5 @@
-// Builds the routing service's Idempotency-Key store: the kit's Postgres key store, namespaced by service name and
-// capped per caller, with the caller read from the request context that Scope fills in.
-
+// Package idempotency builds the routing service's Idempotency-Key store: the kit's Postgres key store, namespaced by
+// service name and capped per caller, with the caller read from the request context that Scope fills in.
 package idempotency
 
 import (

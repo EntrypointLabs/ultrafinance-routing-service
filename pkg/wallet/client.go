@@ -1,9 +1,7 @@
-// Package wallet has the wallet service sign customers' Hyperliquid actions and Solana transactions with their wallets.
-// This file holds the shared client and the Hyperliquid half: it keeps the business and customer behind an account and
-// the builder fee for builderTTL, sends the packed action and nonce with a hyperliquid:sign token, resends the same body
-// on a network error or 5xx after a doubling pause capped at maxRetryWait (the wallet replays the stored signature),
-// checks the signature recovers to the account, and turns every refusal into a venue error.
-
+// Package wallet has the wallet service sign Hyperliquid actions and Solana venue transactions with the customer's own
+// wallet. This file is the shared client and its Hyperliquid half: it caches the business, customer and builder fee
+// behind an account for builderTTL, retries a network error or 5xx after a capped doubling pause, checks the signature
+// recovers to the account and turns every refusal into a venue error.
 package wallet
 
 import (

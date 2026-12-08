@@ -1309,6 +1309,7 @@ func TestPolicy(t *testing.T) {
 	t.Run("find ata", testFindATA)
 	t.Run("allowed approve", testPolicyAllowedApprove)
 	t.Run("send via relay", testSendInstructionsVia)
+	t.Run("send serialized via relay", testSendSerializedVia)
 }
 
 // approveIx builds an SPL approval from source to delegate for amount, owned and signed by the test wallet; checked adds the mint.
@@ -1388,6 +1389,29 @@ func testSendInstructionsVia(t *testing.T) {
 	policy.AllowedSigners = []string{testOther}
 	s = &stubSigner{}
 	_, err = newTestClient(srv, s).SendInstructionsVia(context.Background(), testOwner, []Instruction{tokenIx()}, policy, relay)
+	assert.ErrorIs(t, err, venue.ErrRejected)
+	assert.Zero(t, s.signCalls())
+}
+
+// testSendSerializedVia checks a ready-made co-signed transaction is checked, signed by us, handed to the relay, never sent by us and confirmed by its signature.
+func testSendSerializedVia(t *testing.T) {
+	f, srv := newFakeRPC(t)
+	happyChain(f)
+	var relayed []byte
+	relay := func(_ context.Context, signed []byte) (string, error) {
+		relayed = signed
+		return testSig(), nil
+	}
+	got, err := newTestClient(srv, &stubSigner{}).SendSerializedVia(context.Background(), testOwner, serializedTx(t, solTokenIx()), basePolicy(), relay)
+	require.NoError(t, err)
+	assert.Equal(t, testSig(), got)
+	require.NotNil(t, relayed)
+	assert.Zero(t, f.count("sendTransaction"))
+
+	policy := basePolicy()
+	policy.AllowedSigners = []string{testOther}
+	s := &stubSigner{}
+	_, err = newTestClient(srv, s).SendSerializedVia(context.Background(), testOwner, serializedTx(t, solTokenIx()), policy, relay)
 	assert.ErrorIs(t, err, venue.ErrRejected)
 	assert.Zero(t, s.signCalls())
 }

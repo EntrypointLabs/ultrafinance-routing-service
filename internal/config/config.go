@@ -1,3 +1,6 @@
+// Package config reads the routing service's settings from environment variables with their defaults and checks every
+// section (server, auth, upstream failover, Postgres, the two Redis instances, the wallet service and each venue), so a
+// missing or invalid setting stops the service before it starts. LoadDatabase reads only what the migrate command needs.
 package config
 
 import (
@@ -17,6 +20,7 @@ import (
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/hyperliquid"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiter"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiterpm"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/phoenix"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/solana"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
@@ -145,6 +149,7 @@ type Config struct {
 	Phoenix     phoenix.Config
 	Hyperliquid hyperliquid.Config
 	Jupiter     jupiter.Config
+	JupiterPM   jupiterpm.Config
 	Wallet      wallet.Config
 }
 
@@ -156,7 +161,7 @@ type validator interface {
 // Load reads all settings from the environment and checks that each section is valid.
 func Load() (Config, error) {
 	var cfg Config
-	if err := load(&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.Wallet); err != nil {
+	if err := load(&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.JupiterPM, &cfg.Wallet); err != nil {
 		return Config{}, err
 	}
 	if err := cfg.checkBusinessRedis(); err != nil {

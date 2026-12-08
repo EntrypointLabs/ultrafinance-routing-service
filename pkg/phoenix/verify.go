@@ -1,8 +1,7 @@
-// Checks the instructions Phoenix's API builds for an order or a cancel before anything is signed: it decodes the order
-// packet (also inside a limit order with conditionals) and compares side, size, price bound, reduce-only and fill limits;
-// a trigger leg is allowed only for a requested take-profit or stop-loss, once each, closing the order with exactly the
-// size, trigger, order kind and execution ticks we sent; it caps target leverage, keeps collateral moves between the wallet's own trader
-// accounts and refuses any other Phoenix instruction; a cancel may hold only the one requested conditional order cancel.
+// Checks the instructions Phoenix's API builds for an order or a cancel before anything is signed: the decoded order
+// packet must match the request's side, size, price bound, reduce-only and fill limits, trigger legs must be the ones we
+// sent, target leverage is capped, collateral moves stay between the wallet's own trader accounts, and any other Phoenix
+// instruction is refused. A cancel may hold only the one requested conditional order cancel.
 
 package phoenix
 

@@ -2,11 +2,16 @@ package world
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
+	sgo "github.com/gagliardetto/solana-go"
 	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
@@ -74,6 +79,7 @@ func (c *Client) fetchOrder(ctx context.Context, p *orderPlan, user string) erro
 	q.Set("outputMint", p.out)
 	q.Set("amount", p.rawIn)
 	q.Set("slippageBps", strconv.Itoa(p.bps))
+	q.Set("dynamicComputeUnitLimit", "true")
 	if user != "" {
 		q.Set("userPublicKey", user)
 	}
@@ -158,8 +164,11 @@ func (p orderPlan) quote() venue.Quote {
 	return q
 }
 
-// Quote returns the expected price and amounts for an order without placing it.
+// Quote returns the expected price and amounts for an order without placing it; it needs WORLD_API_KEY and WORLD_LANDER_SIGNERS.
 func (c *Client) Quote(ctx context.Context, req venue.PlaceOrderRequest) (venue.Quote, error) {
+	if err := c.requireOrderConfig(); err != nil {
+		return venue.Quote{}, err
+	}
 	p, err := c.planOrder(ctx, req)
 	if err != nil {
 		return venue.Quote{}, err
@@ -173,10 +182,14 @@ func (c *Client) Quote(ctx context.Context, req venue.PlaceOrderRequest) (venue.
 	return p.quote(), nil
 }
 
-// PlaceOrder checks the market, gets a transaction, sends it to Solana and reports the result.
+// PlaceOrder checks the market, gets a transaction, has the user sign it, hands it to Lander, which adds World's
+// signature and sends it to Solana, and reports the result; it needs WORLD_API_KEY and WORLD_LANDER_SIGNERS.
 func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
 	if req.Type != venue.MarketOrder {
 		return venue.OrderResult{}, fmt.Errorf("world: only market orders are supported: %w", venue.ErrInvalidOrder)
+	}
+	if err := c.requireOrderConfig(); err != nil {
+		return venue.OrderResult{}, err
 	}
 	if c.sol == nil {
 		return venue.OrderResult{}, fmt.Errorf("world: solana client: %w", venue.ErrNotConfigured)
@@ -205,8 +218,13 @@ func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (v
 	if err != nil {
 		return venue.OrderResult{}, fmt.Errorf("world: %w", err)
 	}
+	cosigners, err := c.landerSigners(raw, req.Account)
+	if err != nil {
+		return venue.OrderResult{}, err
+	}
+	policy.AllowedSigners = append(policy.AllowedSigners, cosigners...)
 	ctx = signer.WithTrade(ctx, signer.Swap(req.Symbol, req.Side == venue.Buy, req.Size))
-	sig, err := c.sol.SendSerialized(ctx, req.Account, raw, policy)
+	sig, err := c.sol.SendSerializedVia(ctx, req.Account, raw, policy, c.sendViaLander)
 	res, err := solana.SwapOutcome(venue.OrderResult{Venue: venue.World, Symbol: req.Symbol, ClientID: req.ClientID}, sig, err)
 	if err != nil {
 		return res, fmt.Errorf("world: %w", err)
@@ -234,6 +252,67 @@ func (c *Client) orderPolicy(user string, p orderPlan) (solana.Policy, error) {
 		MaxSOLSpend:          c.cfg.MaxSOLSpendLamports,
 		LastValidBlockHeight: p.resp.LastValidBlockHeight,
 	}, nil
+}
+
+// landerSigners returns the co-signers the order transaction names besides the user, refusing any not in WORLD_LANDER_SIGNERS.
+func (c *Client) landerSigners(raw []byte, user string) ([]string, error) {
+	tx, err := sgo.TransactionFromBytes(raw)
+	if err != nil {
+		return nil, fmt.Errorf("world: parse order transaction: %w", venue.ErrUpstream)
+	}
+	n := int(tx.Message.Header.NumRequiredSignatures)
+	if n == 0 || n > len(tx.Message.AccountKeys) {
+		return nil, fmt.Errorf("world: order transaction has a malformed signer header: %w", venue.ErrUpstream)
+	}
+	var out []string
+	for _, k := range tx.Message.AccountKeys[:n] {
+		s := k.String()
+		if s == user {
+			continue
+		}
+		if !slices.Contains(c.cfg.LanderSigners, s) {
+			return nil, fmt.Errorf("world: order transaction co-signer %s is not in WORLD_LANDER_SIGNERS: %w", s, venue.ErrUpstream)
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// landerReply is Lander's JSON-RPC reply to sendTransaction: the transaction's signature, or an error code.
+type landerReply struct {
+	Result string `json:"result"`
+	Error  *struct {
+		Code int `json:"code"`
+	} `json:"error"`
+}
+
+// sendViaLander hands a transaction the user signed to Lander, which adds World's signature and sends it, and returns
+// the transaction's signature. A refusal by Lander is an error; when the reply is lost, the signature is returned so the
+// transaction is still watched until it lands or expires, never sent again under a new quote.
+func (c *Client) sendViaLander(ctx context.Context, signed []byte) (string, error) {
+	tx, err := sgo.TransactionFromBytes(signed)
+	if err != nil || len(tx.Signatures) == 0 {
+		return "", fmt.Errorf("world: decode signed transaction: %w", venue.ErrUpstream)
+	}
+	sig := tx.Signatures[0].String()
+	body := map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "sendTransaction",
+		"params": []any{base64.StdEncoding.EncodeToString(signed), map[string]any{"encoding": "base64", "skipPreflight": true}},
+	}
+	ep := venue.Endpoint{Base: c.lander.base, HTTP: c.lander.http, Key: c.lander.key, MaxBytes: c.cfg.MaxResponseBytes}
+	var out landerReply
+	err = ep.CallJSON(ctx, venue.World, c.cfg.Timeout, http.MethodPost, "", nil, body, &out, replyError)
+	var apiErr *venue.APIError
+	switch {
+	case errors.Is(err, venue.ErrNotConfigured) || errors.As(err, &apiErr):
+		return "", err
+	case err != nil:
+		c.log.Warn("world lander reply lost, watching the transaction", zap.String("signature", sig), zap.Error(err))
+		return sig, nil
+	case out.Error != nil:
+		return "", fmt.Errorf("world: lander refused the transaction: rpc code %d: %w", out.Error.Code, venue.ErrRejected)
+	}
+	return out.Result, nil
 }
 
 // CancelOrder is not supported by World and always returns an unsupported error.

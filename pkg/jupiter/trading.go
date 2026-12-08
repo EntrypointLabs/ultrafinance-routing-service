@@ -1,9 +1,6 @@
-// Quotes and market orders. An order is one exact-in swap, USDC to the token
-// for a buy and the token to USDC for a sell, carrying the account's spot fee
-// as Jupiter's platform fee in USDC. The configured swap API (Swap V2 /build,
-// or the deprecated Swap V1 quote and swap) quotes it, and we check the quote
-// against our own fee, the price impact cap, the cached price and, where one exists, a second price from
-// Hyperliquid or xStocks; the swap API then gives us the unsigned transaction, we decode its route instruction,
+// Quotes and market orders. An order is one exact-in swap between USDC and the token, carrying the account's spot fee.
+// The configured swap API quotes it and we check the quote against our fee, the price impact cap and the reference prices;
+// the swap API then gives us the unsigned transaction, we decode its route instruction,
 // and the Solana client checks it against the swap's Policy before signing, sending and confirming it.
 
 package jupiter

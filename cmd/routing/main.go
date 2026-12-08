@@ -1,6 +1,7 @@
+// Package main runs the routing service: the HTTP API, or with the migrate argument only the database migrations.
 // @title UltraFinance Routing Service API
 // @version 1.0
-// @description Routes market data, account queries and order flow to World, Phoenix, Hyperliquid and Jupiter behind one REST API. Every route except /healthz and /docs needs a Bearer JWT; send it as "Bearer <token>" in the Authorization header.
+// @description Routes market data, account queries and order flow to World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every route except /healthz and /docs needs a Bearer JWT; send it as "Bearer <token>" in the Authorization header.
 // @BasePath /
 // @securityDefinitions.apikey BearerAuth
 // @in header
@@ -33,6 +34,7 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/migrations"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/hyperliquid"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiter"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiterpm"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/phoenix"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/solana"
@@ -108,7 +110,7 @@ func migrateDatabase(cfg config.Config, log *zap.Logger) (err error) {
 	return nil
 }
 
-// venueClients builds the World, Phoenix, Hyperliquid and Jupiter clients by name, giving Jupiter Hyperliquid's mid prices as its second price source.
+// venueClients builds the World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction market clients by name, giving Jupiter Hyperliquid's mid prices as its second price source.
 func venueClients(cfg config.Config, h venue.HTTP, sol func(venue.Name) *solana.Client, trades signer.Hyperliquid, fees signer.SpotFeeSource, log *zap.Logger) (map[venue.Name]venue.Client, *jupiter.Client, error) {
 	worldClient, err := world.New(cfg.World, h, sol(venue.World), log)
 	if err != nil {
@@ -129,8 +131,12 @@ func venueClients(cfg config.Config, h venue.HTTP, sol func(venue.Name) *solana.
 	if err != nil {
 		return nil, nil, err
 	}
+	jupiterPMClient, err := jupiterpm.New(cfg.JupiterPM, h, sol(venue.JupiterPM), log)
+	if err != nil {
+		return nil, nil, err
+	}
 	clients := map[venue.Name]venue.Client{}
-	for _, c := range []venue.Client{worldClient, phoenixClient, hyperliquidClient, jupiterClient} {
+	for _, c := range []venue.Client{worldClient, phoenixClient, hyperliquidClient, jupiterClient, jupiterPMClient} {
 		clients[c.Name()] = c
 	}
 	return clients, jupiterClient, nil
@@ -157,6 +163,7 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	upstreams["solana rpc"] = firstURL(cfg.Server.SolanaRPCURL, cfg.Server.SolanaRPCFallbackURLs)
 	upstreams["hyperliquid"] = firstURL(cfg.Hyperliquid.APIURL, cfg.Hyperliquid.APIFallbackURLs)
 	upstreams["jupiter"] = firstURL(cfg.Jupiter.APIURL, cfg.Jupiter.APIFallbackURLs)
+	upstreams["jupiter pm"] = firstURL(cfg.JupiterPM.APIURL, cfg.JupiterPM.APIFallbackURLs)
 	upstreams["phoenix"] = firstURL(cfg.Phoenix.APIURL, cfg.Phoenix.APIFallbackURLs)
 	upstreams["world markets"] = firstURL(cfg.World.MarketsURL, cfg.World.MarketsFallbackURLs)
 	upstreams["world orders"] = firstURL(cfg.World.OrderURL, cfg.World.OrderFallbackURLs)

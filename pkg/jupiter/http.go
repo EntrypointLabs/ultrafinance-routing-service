@@ -5,12 +5,8 @@
 package jupiter
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
@@ -22,60 +18,16 @@ const (
 	noRouteError = "No routes found"
 )
 
-// endpoint is one HTTP API the client calls: its base address, web client, API key and largest reply it accepts.
-type endpoint struct {
-	base     string
-	http     *http.Client
-	key      string
-	maxBytes int
-}
-
 // call sends a request to the Jupiter API, with an optional JSON body, and decodes the JSON reply into out.
 func (c *Client) call(ctx context.Context, method, path string, q url.Values, in, out any) error {
 	return c.callAt(ctx, c.jup, method, path, q, in, out)
 }
 
 // callAt sends a request to the given API, with an optional JSON body, and decodes the JSON reply into out.
-func (c *Client) callAt(ctx context.Context, e endpoint, method, path string, q url.Values, in, out any) error {
-	if c.cfg.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.cfg.Timeout)
-		defer cancel()
-	}
-	u, err := venue.RequestURL(e.base, path, q)
-	if err != nil {
-		return err
-	}
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return fmt.Errorf("jupiter: encode %s: %w", path, err)
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
-	if err != nil {
-		return fmt.Errorf("jupiter: build request: %w", venue.RedactURLError(err))
-	}
-	req.Header.Set("Accept", "application/json")
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if e.key != "" {
-		req.Header.Set(venue.APIKeyHeader, e.key)
-	}
-	status, raw, err := venue.Fetch(e.http, req, path, e.maxBytes)
-	if err != nil {
-		return fmt.Errorf("jupiter: %w", err)
-	}
-	if status >= 300 {
-		return newAPIError(status, raw)
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("jupiter: decode %s: %w", path, venue.ErrUpstream)
-	}
-	return nil
+func (c *Client) callAt(ctx context.Context, e venue.Endpoint, method, path string, q url.Values, in, out any) error {
+	return e.CallJSON(ctx, venue.Jupiter, c.cfg.Timeout, method, path, q, in, out, func(status int, body []byte) error {
+		return newAPIError(status, body)
+	})
 }
 
 // newAPIError builds an error from a Jupiter reply, keeping its error code only if it looks safe, and treats both swap APIs' no-route replies as not found.

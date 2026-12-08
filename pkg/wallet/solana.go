@@ -1,8 +1,7 @@
-// The Solana half of the wallet client: it keeps the business, customer, venues and spot fee behind a Solana address
-// (the spot fee for builderTTL), signs one venue's transactions with a solana:sign token, a request id taken from the
-// transaction's hash and the order or collateral move the venue put in the context (signer.TradeInfo,
-// signer.Collateral), resends the same body on a
-// network error or 5xx through the shared call, and checks the reply is the same message signed by the account.
+// The Solana half of the wallet client: it keeps the business, customer, venues and spot fee behind a Solana address,
+// signs one venue's transactions with a solana:sign token, a request id from the transaction's hash and the trade or
+// collateral move in the context, resends the same body on a network error or 5xx,
+// and checks the reply is the same message signed by the account.
 
 package wallet
 

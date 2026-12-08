@@ -114,7 +114,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -320,7 +321,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -437,7 +439,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -545,7 +548,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -695,7 +699,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -998,7 +1003,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1114,7 +1120,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1215,7 +1222,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1338,7 +1346,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1446,7 +1455,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1547,7 +1557,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1661,7 +1672,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1799,7 +1811,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -1939,7 +1952,8 @@ const docTemplate = `{
                             "world",
                             "phoenix",
                             "hyperliquid",
-                            "jupiter"
+                            "jupiter",
+                            "jupiter_pm"
                         ],
                         "type": "string",
                         "description": "Venue name",
@@ -2331,13 +2345,15 @@ const docTemplate = `{
                 "world",
                 "phoenix",
                 "hyperliquid",
-                "jupiter"
+                "jupiter",
+                "jupiter_pm"
             ],
             "x-enum-varnames": [
                 "World",
                 "Phoenix",
                 "Hyperliquid",
-                "Jupiter"
+                "Jupiter",
+                "JupiterPM"
             ]
         },
         "venue.Order": {
@@ -2669,7 +2685,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "UltraFinance Routing Service API",
-	Description:      "Routes market data, account queries and order flow to World, Phoenix, Hyperliquid and Jupiter behind one REST API. Every route except /healthz and /docs needs a Bearer JWT; send it as \"Bearer <token>\" in the Authorization header.",
+	Description:      "Routes market data, account queries and order flow to World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every route except /healthz and /docs needs a Bearer JWT; send it as \"Bearer <token>\" in the Authorization header.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

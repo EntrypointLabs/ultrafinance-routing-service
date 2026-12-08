@@ -1,3 +1,6 @@
+// Package phoenix is the client for the Phoenix perpetuals exchange on Solana. It reads markets, leverage tiers and
+// accounts from Phoenix's API and checks every instruction Phoenix builds against the request before the Solana client
+// signs and sends it; slippage, compute unit price, SOL spend and leverage are capped by its settings.
 package phoenix
 
 import (

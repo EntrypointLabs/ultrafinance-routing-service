@@ -1,9 +1,7 @@
-// Cache keeps one slow-to-load value, such as a market list or price table.
-// Callers that arrive while a load runs share it, and once the value is out of
-// date the old one is served while a single refresh runs in the background.
-// A failed refresh keeps the old value; only the first load can fail callers.
-// GetFresh adds a max age for values, such as prices, that must not be trusted once old: past it, the caller waits
-// for the running refresh and fails with ErrUpstream if the value is still too old.
+// Cache keeps one slow-to-load value, such as a market list or price table. Callers that arrive while a load runs
+// share it, and an out-of-date value is served while a single refresh runs in the background. A failed refresh keeps
+// the old value; only the first load can fail callers. GetFresh adds a max age for values that must not be trusted
+// once old: past it, the caller waits for the running refresh and fails with ErrUpstream if the value is still too old.
 
 package venue
 

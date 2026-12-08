@@ -19,6 +19,15 @@ func newAPIError(status int, body []byte) *venue.APIError {
 	return venue.NewAPIError(venue.World, status, e.Code, e.Code == "route_not_found")
 }
 
+// replyError turns a World error reply into an error; a 401 or 403 means WORLD_API_KEY is missing or refused, so it is
+// a configuration error, and every other reply is an APIError.
+func replyError(status int, body []byte) error {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return fmt.Errorf("world: http %d: WORLD_API_KEY missing or refused: %w", status, venue.ErrNotConfigured)
+	}
+	return newAPIError(status, body)
+}
+
 // getJSON fetches a path from a World backend and decodes the JSON reply into out.
 func (c *Client) getJSON(ctx context.Context, api upstreamAPI, path string, q url.Values, out any) error {
 	if c.cfg.Timeout > 0 {
@@ -38,15 +47,15 @@ func (c *Client) getJSON(ctx context.Context, api upstreamAPI, path string, q ur
 	if c.cfg.Origin != "" {
 		req.Header.Set("Origin", c.cfg.Origin)
 	}
-	if c.cfg.APIKey != "" {
-		req.Header.Set(venue.APIKeyHeader, c.cfg.APIKey)
+	if api.key != "" {
+		req.Header.Set(venue.APIKeyHeader, api.key)
 	}
 	status, body, err := venue.Fetch(api.http, req, path, c.cfg.MaxResponseBytes)
 	if err != nil {
 		return fmt.Errorf("world: %w", err)
 	}
 	if status >= 300 {
-		return newAPIError(status, body)
+		return replyError(status, body)
 	}
 	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("world: decode %s: %w", path, venue.ErrUpstream)

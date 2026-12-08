@@ -1,8 +1,7 @@
 // Swap V2 path, the default: GET /swap/v2/build quotes the swap and returns its raw instructions, lookup tables and
-// blockhash in one reply. We check every instruction against the programs a swap may call and the user as the only
-// signer, clamp Jupiter's compute unit price, size the compute unit limit by simulating the swap as Jupiter's docs
-// advise, and assemble the v0 transaction ourselves; it is then checked, signed through our signer and sent through
-// our own RPC like any other venue's.
+// blockhash in one reply. We check every instruction, clamp Jupiter's compute unit price, size the compute unit limit by
+// simulating the swap, and assemble the v0 transaction ourselves; it is then checked, signed through our signer and
+// sent through our own RPC like any other venue's.
 
 package jupiter
 

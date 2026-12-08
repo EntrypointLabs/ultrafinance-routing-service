@@ -1,7 +1,6 @@
-// What a Solana venue transaction trades, carried in the context from the venue that builds the transaction to the
-// signer that sends it to the wallet service, which checks it against the business's market rules. Market is our
-// market symbol, the same one callers use in /v1/{venue}/markets/{symbol}, and the vendoring catalog's market.symbol
-// must hold that same text: Jupiter "NVDAx/USDC", World the outcome symbol, Phoenix the perp symbol.
+// What a Solana venue transaction trades, carried in the context from the venue to the signer that sends it to the
+// wallet service, which checks it against the business's market rules. Market is our market symbol, as in
+// /v1/{venue}/markets/{symbol}, and the vendoring catalog's market.symbol must hold that same text.
 
 package signer
 

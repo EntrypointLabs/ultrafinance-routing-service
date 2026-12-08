@@ -1,3 +1,6 @@
+// Package venue defines what every trading venue client offers: Client is the full set of market data, account and
+// trading calls the HTTP API needs, and the shared order, side, time-in-force and error types keep every venue's
+// answers the same. Errors such as ErrUnsupported tell the API which status to answer with.
 package venue
 
 import (
@@ -15,6 +18,7 @@ const (
 	Phoenix     Name = "phoenix"
 	Hyperliquid Name = "hyperliquid"
 	Jupiter     Name = "jupiter"
+	JupiterPM   Name = "jupiter_pm"
 )
 
 // Side says whether an order or trade is buying or selling.

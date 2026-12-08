@@ -1,3 +1,6 @@
+// Package solana signs, sends and confirms Solana transactions and reads account data over RPC. Every transaction is
+// checked against its Policy before it is signed, then sent through our RPC (or handed to a Relay that co-signs it),
+// rebroadcast and polled until it confirms or expires; without a signer it refuses to sign.
 package solana
 
 import (
@@ -180,7 +183,12 @@ func (c *Client) SendInstructionsVia(ctx context.Context, feePayer string, ixs [
 	if err != nil {
 		return "", err
 	}
-	signed, sig, err := c.checkAndSign(ctx, feePayer, tx, unsigned, policy)
+	return c.relayAndConfirm(ctx, feePayer, tx, unsigned, policy, expired, relay)
+}
+
+// relayAndConfirm checks a transaction against the policy, has account sign it, hands it to relay and waits for it to land.
+func (c *Client) relayAndConfirm(ctx context.Context, account string, tx *sol.Transaction, unsigned []byte, policy Policy, expired expiryCheck, relay Relay) (string, error) {
+	signed, sig, err := c.checkAndSign(ctx, account, tx, unsigned, policy)
 	if err != nil {
 		return "", err
 	}
@@ -246,19 +254,38 @@ func UnsignedTransaction(feePayer string, ixs []Instruction, blockhash sol.Hash,
 
 // SendSerialized checks, signs, sends and waits for a ready-made transaction, proving expiry only past both the venue's and our own newest last valid block.
 func (c *Client) SendSerialized(ctx context.Context, account string, unsignedTx []byte, policy Policy) (string, error) {
+	tx, expired, err := c.decodeSerialized(ctx, unsignedTx, policy)
+	if err != nil {
+		return "", err
+	}
+	return c.submit(ctx, account, tx, unsignedTx, policy, expired)
+}
+
+// SendSerializedVia checks a ready-made transaction, has account sign it, hands it to relay, which adds the other
+// required signature and sends it, and waits for it; the partly signed transaction is never sent by us.
+func (c *Client) SendSerializedVia(ctx context.Context, account string, unsignedTx []byte, policy Policy, relay Relay) (string, error) {
+	tx, expired, err := c.decodeSerialized(ctx, unsignedTx, policy)
+	if err != nil {
+		return "", err
+	}
+	return c.relayAndConfirm(ctx, account, tx, unsignedTx, policy, expired, relay)
+}
+
+// decodeSerialized reads a ready-made transaction and builds its expiry check from the later of the venue's and our own newest last valid block.
+func (c *Client) decodeSerialized(ctx context.Context, unsignedTx []byte, policy Policy) (*sol.Transaction, expiryCheck, error) {
 	tx, err := sol.TransactionFromBytes(unsignedTx)
 	if err != nil {
-		return "", fmt.Errorf("%w: decode transaction: %w", venue.ErrInvalidOrder, err)
+		return nil, nil, fmt.Errorf("%w: decode transaction: %w", venue.ErrInvalidOrder, err)
 	}
 	lastValid := policy.LastValidBlockHeight
 	if lastValid > 0 {
 		bh, err := c.latestBlockhash(ctx)
 		if err != nil {
-			return "", err
+			return nil, nil, err
 		}
 		lastValid = max(lastValid, bh.Value.LastValidBlockHeight)
 	}
-	return c.submit(ctx, account, tx, unsignedTx, policy, c.blockHeightPassed(lastValid))
+	return tx, c.blockHeightPassed(lastValid), nil
 }
 
 // TokenBalances lists a wallet's token balances for one token program, up to the configured limit.

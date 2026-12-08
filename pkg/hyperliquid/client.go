@@ -1,3 +1,6 @@
+// Package hyperliquid is the routing service's Hyperliquid client. It reads markets, prices, candles, books and accounts
+// from the info API and places, changes and cancels orders through the exchange API; every action is packed with msgpack
+// and signed by the wallet service with the customer's own wallet, so this package holds no keys.
 package hyperliquid
 
 import (
