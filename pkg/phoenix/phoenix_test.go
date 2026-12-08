@@ -1559,6 +1559,13 @@ func TestTraderStateShapes(t *testing.T) {
 		assert.Equal(t, "1250", st.Balances[0].Total)
 	})
 
+	t.Run("account state without subaccounts has no blank balance", func(t *testing.T) {
+		c := newTestClient(t, stateRoute(`{"authority":"x","traderPdaIndex":0,"slot":1,"snapshot":{"subaccounts":[]}}`), markets)
+		st, err := c.AccountState(ctx, "AUTHORITY")
+		require.NoError(t, err)
+		assert.Empty(t, st.Balances)
+	})
+
 	t.Run("account state refuses broken margin", func(t *testing.T) {
 		for name, edit := range brokenMargins() {
 			c := newTestClient(t, stateRoute(sourceTraderState(t, edit)), markets)

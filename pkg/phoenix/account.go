@@ -72,7 +72,9 @@ func (c *Client) AccountState(ctx context.Context, account string) (venue.Accoun
 	out.Equity = equity.String()
 	out.MarginUsed = used.String()
 	out.Withdrawable = withdrawable.String()
-	out.Balances = append(out.Balances, venue.Balance{Asset: "USDC", Total: collateral.String(), Available: out.Withdrawable})
+	if collateral.set {
+		out.Balances = append(out.Balances, venue.Balance{Asset: "USDC", Total: collateral.String(), Available: out.Withdrawable})
+	}
 	return out, nil
 }
 
