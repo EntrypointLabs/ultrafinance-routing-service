@@ -414,12 +414,13 @@ func (c *Client) Candles(ctx context.Context, req venue.CandleRequest) ([]venue.
 		from = to.Add(-c.cfg.CandleLookback)
 	}
 	var raw []struct {
-		T int64  `json:"t"`
-		O string `json:"o"`
-		H string `json:"h"`
-		L string `json:"l"`
-		C string `json:"c"`
-		V string `json:"v"`
+		T   int64  `json:"t"`
+		End int64  `json:"T"`
+		O   string `json:"o"`
+		H   string `json:"h"`
+		L   string `json:"l"`
+		C   string `json:"c"`
+		V   string `json:"v"`
 	}
 	body := map[string]any{"type": "candleSnapshot", "req": map[string]any{"coin": a.Coin, "interval": interval, "startTime": from.UnixMilli(), "endTime": to.UnixMilli()}}
 	if err := c.info(ctx, body, &raw); err != nil {

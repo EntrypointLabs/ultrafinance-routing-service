@@ -301,6 +301,7 @@ func TestEndToEnd(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, candles, 2)
 		require.Equal(t, "1", candles[0].Open)
+		require.Equal(t, time.UnixMilli(1700000000000).UTC(), candles[0].Start)
 
 		q, err := c.Quote(ctx, venue.PlaceOrderRequest{Symbol: "ETH", Side: venue.Buy, Size: "2"})
 		require.NoError(t, err)
