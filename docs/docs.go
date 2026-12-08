@@ -17,14 +17,14 @@ const docTemplate = `{
     "paths": {
         "/healthz": {
             "get": {
-                "description": "Liveness probe. Answers {\"status\":\"degraded\"} while the business Redis is down and Postgres counts rate limits in its place. Public; rate limited per client IP.",
+                "description": "Reports whether the service is up.\n\n| ` + "`" + `status` + "`" + ` | Meaning |\n| --- | --- |\n| ` + "`" + `ok` + "`" + ` | The service is running normally. |\n| ` + "`" + `degraded` + "`" + ` | The service is running on its backup rate limit store. |\n\n- Needs no API key. Calls are rate limited per IP address.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "health"
                 ],
-                "summary": "Health check",
+                "summary": "Check service health",
                 "responses": {
                     "200": {
                         "description": "{\\\"status\\\":\\\"ok\\\"}, or {\\\"status\\\":\\\"degraded\\\"} while the business Redis is down",
@@ -54,7 +54,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the names of the configured venues in alphabetical order. API keys need markets:read.",
+                "description": "Lists the trading venues the API serves.\n\n- Names come back in alphabetical order.\n- Use a name as the ` + "`" + `{venue}` + "`" + ` path segment of other routes.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -118,11 +118,11 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Upgrades to a WebSocket that pushes market and account data. Sign in with an Authorization: Bearer header on the upgrade (API key or JWT), or, for browsers, send {\"op\":\"auth\",\"token\":\"uf_pk_...\"} as the first message within STREAM_AUTH_TIMEOUT (default 5s); anything else first closes the socket with 1008.\nClient ops: {\"op\":\"subscribe\",\"id\":\"1\",\"channel\":\"ticker|orderbook|trades|candles|orders|fills|account\",\"venue\":\"hyperliquid\",\"symbol\":\"BTC\",\"account\":\"0x..\",\"interval\":\"1m\"}, {\"op\":\"unsubscribe\", same fields}, {\"op\":\"ping\"}. symbol is for ticker, orderbook, trades and candles; account is for orders, fills and account; interval is for candles only.\nServer frames: {\"type\":\"subscribed\",\"id\":\"1\"}, {\"type\":\"unsubscribed\",\"id\":\"2\"}, {\"type\":\"error\",\"id\":\"1\",\"code\":\"...\",\"message\":\"...\"}, {\"type\":\"pong\"}, and data as {\"type\":\"\u003cchannel\u003e\",\"venue\":\"...\",\"symbol\":\"...\",\"account\":\"...\",\"data\":\u003cthe matching REST reply\u003e,\"ts\":\u003cunix ms\u003e}. A new subscriber gets the latest snapshot at once; after that a frame is sent only when the data changes.\nMarket channels need markets:read; orders, fills and account need trading:read and an account the caller owns. Limits: STREAM_MAX_SUBSCRIPTIONS (default 50) per connection, STREAM_MAX_CONNECTIONS_PER_PRINCIPAL (default 10) per caller, a server ping every STREAM_PING_INTERVAL (default 20s), and a client that cannot keep up is closed with 1008.",
+                "description": "Opens a WebSocket for live market and account data.\n\nSign in with an ` + "`" + `Authorization: Bearer` + "`" + ` header on the upgrade. A browser can instead send an ` + "`" + `auth` + "`" + ` message with its key first, within 5 seconds.\n\n| ` + "`" + `op` + "`" + ` | What it does |\n| --- | --- |\n| ` + "`" + `auth` + "`" + ` | Signs in with ` + "`" + `token` + "`" + `. Must be the first message when no header was sent. |\n| ` + "`" + `subscribe` + "`" + ` | Starts a channel. Echo an ` + "`" + `id` + "`" + ` to match the reply. |\n| ` + "`" + `unsubscribe` + "`" + ` | Stops a channel. Takes the same fields as ` + "`" + `subscribe` + "`" + `. |\n| ` + "`" + `ping` + "`" + ` | Asks the server to answer ` + "`" + `pong` + "`" + `. |\n\n| Channel | Fields | Needs |\n| --- | --- | --- |\n| ` + "`" + `ticker` + "`" + `, ` + "`" + `orderbook` + "`" + `, ` + "`" + `trades` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `symbol` + "`" + ` | ` + "`" + `markets:read` + "`" + ` |\n| ` + "`" + `candles` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `symbol` + "`" + `, ` + "`" + `interval` + "`" + ` | ` + "`" + `markets:read` + "`" + ` |\n| ` + "`" + `orders` + "`" + `, ` + "`" + `fills` + "`" + `, ` + "`" + `account` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `account` + "`" + ` | ` + "`" + `trading:read` + "`" + ` |\n\n| Server ` + "`" + `type` + "`" + ` | Meaning |\n| --- | --- |\n| ` + "`" + `subscribed` + "`" + `, ` + "`" + `unsubscribed` + "`" + ` | Confirms your ` + "`" + `op` + "`" + `, with its ` + "`" + `id` + "`" + `. |\n| ` + "`" + `error` + "`" + ` | Refuses an ` + "`" + `op` + "`" + `, with ` + "`" + `code` + "`" + ` and ` + "`" + `message` + "`" + `. |\n| ` + "`" + `pong` + "`" + ` | Answers your ` + "`" + `ping` + "`" + `. |\n| A channel name | Data. ` + "`" + `data` + "`" + ` holds the matching REST reply and ` + "`" + `ts` + "`" + ` the time in Unix milliseconds. |\n\n- A new subscription gets the latest snapshot at once, then a frame only when the data changes.\n- Account channels need a wallet of one of your customers.\n- Limits: 50 subscriptions per connection and 10 connections per app.\n- The server pings every 20 seconds. It closes a client that cannot keep up, or whose first message is not ` + "`" + `auth` + "`" + ` when it must be, with code ` + "`" + `1008` + "`" + `.",
                 "tags": [
                     "stream"
                 ],
-                "summary": "WebSocket stream",
+                "summary": "Stream market and account data",
                 "parameters": [
                     {
                         "type": "string",
@@ -189,14 +189,14 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the balances and positions of an account the caller may act on. API keys need trading:read.",
+                "description": "Returns an account's balances and positions.\n\n- The account must be a wallet of one of your customers.\n- Needs ` + "`" + `trading:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "accounts"
                 ],
-                "summary": "Get account state",
+                "summary": "Get an account",
                 "parameters": [
                     {
                         "enum": [
@@ -300,7 +300,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Converts USDC from the account's wallet and deposits it into its cross-margin trader account. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
+                "description": "Moves USDC from the wallet into the trader account.\n\n- ` + "`" + `amount` + "`" + ` is a positive decimal string, in USDC.\n- The USDC is converted and deposited into the account's cross-margin trader account.\n- Only Phoenix supports this. Other venues answer ` + "`" + `501` + "`" + ` ` + "`" + `unsupported` + "`" + `.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored reply with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
                 "consumes": [
                     "application/json"
                 ],
@@ -402,7 +402,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the completed trades for an account the caller may act on. API keys need trading:read.",
+                "description": "Lists an account's completed trades.\n\n- ` + "`" + `limit` + "`" + ` sets how many: 100 by default, 1,000 at most.\n- The account must be a wallet of one of your customers.\n- Needs ` + "`" + `trading:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -435,7 +435,7 @@ const docTemplate = `{
                     {
                         "minimum": 1,
                         "type": "integer",
-                        "description": "Number of fills, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)",
+                        "description": "Number of fills, 1 to 1000; defaults to 100",
                         "name": "limit",
                         "in": "query"
                     }
@@ -523,7 +523,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the orders still waiting to fill for an account the caller may act on. API keys need trading:read.",
+                "description": "Lists an account's orders that are still open.\n\n- The account must be a wallet of one of your customers.\n- Needs ` + "`" + `trading:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -635,7 +635,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Cancels every open order for an account the caller may act on, optionally for one market only. Requires Idempotency-Key. If some cancels succeed and others fail the reply is 207 with per-leg errors; if none succeed the normal error status is returned. API keys need trading:write; test keys are refused (403 test_key_read_only).",
+                "description": "Cancels every open order on an account.\n\n| Status | Meaning |\n| --- | --- |\n| ` + "`" + `200` + "`" + ` | Every cancel worked. |\n| ` + "`" + `207` + "`" + ` | Some cancels failed. ` + "`" + `results` + "`" + ` lists the ones that worked and ` + "`" + `errors` + "`" + ` the ones that failed. |\n| ` + "`" + `4xx` + "`" + `, ` + "`" + `5xx` + "`" + ` | No cancel worked. The body is a normal error. |\n\n- Pass ` + "`" + `symbol` + "`" + ` to cancel orders in one market only.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored reply with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -789,14 +789,14 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns past orders for an account the caller may act on. API keys need trading:read.",
+                "description": "Lists an account's past orders.\n\n- ` + "`" + `limit` + "`" + ` sets how many: 100 by default, 1,000 at most.\n- The account must be a wallet of one of your customers.\n- Needs ` + "`" + `trading:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "accounts"
                 ],
-                "summary": "List order history",
+                "summary": "List past orders",
                 "parameters": [
                     {
                         "enum": [
@@ -822,7 +822,7 @@ const docTemplate = `{
                     {
                         "minimum": 1,
                         "type": "integer",
-                        "description": "Number of orders, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)",
+                        "description": "Number of orders, 1 to 1000; defaults to 100",
                         "name": "limit",
                         "in": "query"
                     }
@@ -910,7 +910,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Has the venue's onboarder create the account's cross-margin trader account and grant it its trading and collateral capabilities; one that already has them answers status registered. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
+                "description": "Creates an account's trader account on the venue.\n\n- The venue creates a cross-margin trader account and grants it trading and collateral rights.\n- An account that is already set up answers with ` + "`" + `status` + "`" + ` ` + "`" + `registered` + "`" + `.\n- Only Phoenix supports this. Other venues answer ` + "`" + `501` + "`" + ` ` + "`" + `unsupported` + "`" + `.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored reply with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -994,7 +994,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Withdraws free collateral from a healthy cross-margin trader account and converts it to USDC in the wallet. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
+                "description": "Moves free collateral back to the wallet as USDC.\n\n- ` + "`" + `amount` + "`" + ` is a positive decimal string, in USDC.\n- The trader account must be healthy, and ` + "`" + `amount` + "`" + ` must not exceed its free collateral. Otherwise the call answers ` + "`" + `422` + "`" + `.\n- Only Phoenix supports this. Other venues answer ` + "`" + `501` + "`" + ` ` + "`" + `unsupported` + "`" + `.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored reply with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1004,7 +1004,7 @@ const docTemplate = `{
                 "tags": [
                     "accounts"
                 ],
-                "summary": "Withdraw free collateral",
+                "summary": "Withdraw collateral",
                 "parameters": [
                     {
                         "enum": [
@@ -1102,7 +1102,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the venue's markets sorted by symbol, with each market's status (active, reduce_only, closed or resolved; the venue's own word is in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd, openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction markets) and listedAt, each null when the venue does not give it. Any valid user or service token may read it, so a service with only a read scope can sync the catalog. Without limit the whole list is returned; with limit, at most that many markets after cursor are returned and the X-Next-Cursor header holds the cursor of the next page, absent on the last page. API keys need markets:read.",
+                "description": "Lists a venue's markets, sorted by symbol.\n\n| ` + "`" + `status` + "`" + ` | Meaning |\n| --- | --- |\n| ` + "`" + `active` + "`" + ` | Open for trading. |\n| ` + "`" + `reduce_only` + "`" + ` | Open only to orders that shrink a position. |\n| ` + "`" + `closed` + "`" + ` | Not trading. |\n| ` + "`" + `resolved` + "`" + ` | A prediction market that has settled with a final outcome. |\n\n| Field | Markets | Meaning |\n| --- | --- | --- |\n| ` + "`" + `volume24hUsd` + "`" + ` | All | Volume over the last 24 hours, in USD |\n| ` + "`" + `liquidityUsd` + "`" + ` | All | Liquidity, in USD |\n| ` + "`" + `openInterestUsd` + "`" + ` | Perpetuals | Open interest, in USD |\n| ` + "`" + `volume24hContracts` + "`" + ` | Prediction | Volume over the last 24 hours, in contracts |\n| ` + "`" + `openInterestContracts` + "`" + ` | Prediction | Open interest, in contracts |\n| ` + "`" + `listedAt` + "`" + ` | All | When the market was listed |\n\n- Each figure is ` + "`" + `null` + "`" + ` when the venue does not report it.\n- ` + "`" + `extra.venueStatus` + "`" + ` holds the venue's own status word.\n- ` + "`" + `extra.usdEstimated` + "`" + ` is ` + "`" + `\"true\"` + "`" + ` when USD figures are estimated from contracts at the mid price.\n- Omit ` + "`" + `limit` + "`" + ` to get every market. With ` + "`" + `limit` + "`" + `, the ` + "`" + `X-Next-Cursor` + "`" + ` header holds the cursor of the next page. The last page has no such header.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -1128,7 +1128,7 @@ const docTemplate = `{
                     {
                         "minimum": 1,
                         "type": "integer",
-                        "description": "Markets per page, 1 to PAGE_MAX_LIMIT (default 1000); omit for the whole list",
+                        "description": "Markets per page, 1 to 1000; omit for the whole list",
                         "name": "limit",
                         "in": "query"
                     },
@@ -1228,14 +1228,14 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the details and trading rules of one market. API keys need markets:read.",
+                "description": "Returns one market's details and trading rules.\n\n- URL-encode a symbol that contains ` + "`" + `:` + "`" + `, such as ` + "`" + `xyz%3ATSLA` + "`" + `.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "markets"
                 ],
-                "summary": "Get market",
+                "summary": "Get a market",
                 "parameters": [
                     {
                         "enum": [
@@ -1339,7 +1339,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns price history bars for a market over a time window. from must be before to. API keys need markets:read.",
+                "description": "Returns a market's price candles over a time window.\n\n| Parameter | Rule |\n| --- | --- |\n| ` + "`" + `interval` + "`" + ` | Required. In the venue's own format, such as ` + "`" + `1m` + "`" + `. |\n| ` + "`" + `from` + "`" + ` | Unix seconds or RFC 3339. Defaults to 24 hours before ` + "`" + `to` + "`" + `. |\n| ` + "`" + `to` + "`" + ` | Unix seconds or RFC 3339. Defaults to now. |\n\n- ` + "`" + `from` + "`" + ` must be before ` + "`" + `to` + "`" + `, or the call answers ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -1378,7 +1378,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Window start as unix seconds or RFC3339; defaults to to minus CANDLE_DEFAULT_LOOKBACK (default 24h)",
+                        "description": "Window start as unix seconds or RFC3339; defaults to 24 hours before to",
                         "name": "from",
                         "in": "query"
                     },
@@ -1472,14 +1472,14 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the current bids and asks for a market, up to the requested depth. API keys need markets:read.",
+                "description": "Returns a market's current bids and asks.\n\n- ` + "`" + `depth` + "`" + ` sets the levels per side: 20 by default, 500 at most.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "markets"
                 ],
-                "summary": "Get order book",
+                "summary": "Get the order book",
                 "parameters": [
                     {
                         "enum": [
@@ -1505,7 +1505,7 @@ const docTemplate = `{
                     {
                         "minimum": 1,
                         "type": "integer",
-                        "description": "Levels per side, 1 to ORDERBOOK_MAX_DEPTH (default 500); defaults to ORDERBOOK_DEFAULT_DEPTH (default 20)",
+                        "description": "Levels per side, 1 to 500; defaults to 20",
                         "name": "depth",
                         "in": "query"
                     }
@@ -1590,14 +1590,14 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the latest price summary for a market. API keys need markets:read.",
+                "description": "Returns a market's latest prices and activity.\n\n- Fields the venue does not report are left out.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "markets"
                 ],
-                "summary": "Get ticker",
+                "summary": "Get the ticker",
                 "parameters": [
                     {
                         "enum": [
@@ -1701,7 +1701,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the most recent trades for a market. API keys need markets:read.",
+                "description": "Lists a market's most recent trades.\n\n- ` + "`" + `limit` + "`" + ` sets how many: 100 by default, 1,000 at most.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -1734,7 +1734,7 @@ const docTemplate = `{
                     {
                         "minimum": 1,
                         "type": "integer",
-                        "description": "Number of trades, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)",
+                        "description": "Number of trades, 1 to 1000; defaults to 100",
                         "name": "limit",
                         "in": "query"
                     }
@@ -1822,7 +1822,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Validates and submits an order. Requires Idempotency-Key; a replay returns the stored response with Idempotent-Replayed: true. When clientId is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key) in hex. A Solana order sent but not yet confirmed returns 200 with status pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT. API keys need trading:write; test keys are refused (403 test_key_read_only).",
+                "description": "Sends an order to the venue.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The market symbol. |\n| ` + "`" + `side` + "`" + ` | Required. ` + "`" + `buy` + "`" + ` or ` + "`" + `sell` + "`" + `. |\n| ` + "`" + `type` + "`" + ` | Required. ` + "`" + `limit` + "`" + ` or ` + "`" + `market` + "`" + `. |\n| ` + "`" + `size` + "`" + ` | Required. A positive decimal string. |\n| ` + "`" + `price` + "`" + ` | Required for ` + "`" + `limit` + "`" + ` orders. Optional for ` + "`" + `market` + "`" + ` orders. |\n| ` + "`" + `tif` + "`" + ` | Optional. ` + "`" + `gtc` + "`" + ` (good till cancelled), ` + "`" + `ioc` + "`" + ` (immediate or cancel) or ` + "`" + `alo` + "`" + ` (add liquidity only). |\n| ` + "`" + `leverage` + "`" + `, ` + "`" + `slippage` + "`" + `, ` + "`" + `takeProfit` + "`" + `, ` + "`" + `stopLoss` + "`" + ` | Optional positive decimal strings. |\n| ` + "`" + `reduceOnly` + "`" + ` | Optional. When ` + "`" + `true` + "`" + `, the order can only shrink a position. |\n\n- Decimal strings have up to 20 whole digits and 18 decimal places.\n- Unknown fields in the body answer ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Without ` + "`" + `clientId` + "`" + `, the API derives one from the ` + "`" + `Idempotency-Key` + "`" + `: ` + "`" + `0x` + "`" + ` and the first 16 bytes of its SHA-256 hash, in hex.\n- ` + "`" + `status` + "`" + ` is the venue's answer, such as ` + "`" + `open` + "`" + `, ` + "`" + `filled` + "`" + ` or ` + "`" + `pending` + "`" + `. A Solana order that is sent but not yet confirmed comes back ` + "`" + `pending` + "`" + ` with ` + "`" + `txId` + "`" + ` set.\n- The order keeps running if you disconnect.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored reply with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1964,7 +1964,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Cancels one order by orderId or clientId for an account the caller may act on. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
+                "description": "Cancels one order on an account.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The order's market. |\n| ` + "`" + `orderId` + "`" + ` or ` + "`" + `clientId` + "`" + ` | Required. Send either one. |\n\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored reply with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2108,7 +2108,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Validates an order and returns its estimated price and cost without placing it. Read-only: no Idempotency-Key. The caller must be allowed to act on the body account. Numeric fields are positive decimal strings matching ^\\d{1,20}(\\.\\d{1,18})?$. API keys need trading:read.",
+                "description": "Prices an order without placing it.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The market symbol. |\n| ` + "`" + `side` + "`" + ` | Required. ` + "`" + `buy` + "`" + ` or ` + "`" + `sell` + "`" + `. |\n| ` + "`" + `type` + "`" + ` | Required. ` + "`" + `limit` + "`" + ` or ` + "`" + `market` + "`" + `. |\n| ` + "`" + `size` + "`" + ` | Required. A positive decimal string. |\n| ` + "`" + `price` + "`" + ` | Required for ` + "`" + `limit` + "`" + ` orders. Optional for ` + "`" + `market` + "`" + ` orders. |\n| ` + "`" + `tif` + "`" + ` | Optional. ` + "`" + `gtc` + "`" + ` (good till cancelled), ` + "`" + `ioc` + "`" + ` (immediate or cancel) or ` + "`" + `alo` + "`" + ` (add liquidity only). |\n| ` + "`" + `leverage` + "`" + `, ` + "`" + `slippage` + "`" + `, ` + "`" + `takeProfit` + "`" + `, ` + "`" + `stopLoss` + "`" + ` | Optional positive decimal strings. |\n| ` + "`" + `reduceOnly` + "`" + ` | Optional. When ` + "`" + `true` + "`" + `, the order can only shrink a position. |\n\n- Decimal strings have up to 20 whole digits and 18 decimal places.\n- Unknown fields in the body answer ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Takes no ` + "`" + `Idempotency-Key` + "`" + `, because nothing is placed.\n- Needs ` + "`" + `trading:read` + "`" + `.",
                 "consumes": [
                     "application/json"
                 ],

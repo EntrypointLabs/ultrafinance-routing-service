@@ -59,7 +59,14 @@ func (a *API) collateralMove(c *gin.Context, move func(collateralMover, context.
 
 // deposit moves USDC from the account's wallet into its venue trader account.
 // @Summary Deposit collateral
-// @Description Converts USDC from the account's wallet and deposits it into its cross-margin trader account. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
+// @Description Moves USDC from the wallet into the trader account.
+// @Description
+// @Description - `amount` is a positive decimal string, in USDC.
+// @Description - The USDC is converted and deposited into the account's cross-margin trader account.
+// @Description - Only Phoenix supports this. Other venues answer `501` `unsupported`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+// @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags accounts
 // @Accept json
 // @Produce json
@@ -82,8 +89,15 @@ func (a *API) deposit(c *gin.Context) {
 }
 
 // withdraw moves free collateral from the venue trader account back to the account's wallet as USDC.
-// @Summary Withdraw free collateral
-// @Description Withdraws free collateral from a healthy cross-margin trader account and converts it to USDC in the wallet. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
+// @Summary Withdraw collateral
+// @Description Moves free collateral back to the wallet as USDC.
+// @Description
+// @Description - `amount` is a positive decimal string, in USDC.
+// @Description - The trader account must be healthy, and `amount` must not exceed its free collateral. Otherwise the call answers `422`.
+// @Description - Only Phoenix supports this. Other venues answer `501` `unsupported`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+// @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags accounts
 // @Accept json
 // @Produce json
@@ -108,7 +122,14 @@ func (a *API) withdraw(c *gin.Context) {
 
 // registerAccount has the venue register and onboard the account's trader account, or reports it as already registered.
 // @Summary Register a trader account
-// @Description Has the venue's onboarder create the account's cross-margin trader account and grant it its trading and collateral capabilities; one that already has them answers status registered. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
+// @Description Creates an account's trader account on the venue.
+// @Description
+// @Description - The venue creates a cross-margin trader account and grants it trading and collateral rights.
+// @Description - An account that is already set up answers with `status` `registered`.
+// @Description - Only Phoenix supports this. Other venues answer `501` `unsupported`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+// @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth

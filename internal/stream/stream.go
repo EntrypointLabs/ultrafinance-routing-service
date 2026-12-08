@@ -171,11 +171,35 @@ func New(cfg Config, deps Deps) *Hub {
 }
 
 // Handler upgrades the request to a WebSocket and serves it until either side closes.
-// @Summary WebSocket stream
-// @Description Upgrades to a WebSocket that pushes market and account data. Sign in with an Authorization: Bearer header on the upgrade (API key or JWT), or, for browsers, send {"op":"auth","token":"uf_pk_..."} as the first message within STREAM_AUTH_TIMEOUT (default 5s); anything else first closes the socket with 1008.
-// @Description Client ops: {"op":"subscribe","id":"1","channel":"ticker|orderbook|trades|candles|orders|fills|account","venue":"hyperliquid","symbol":"BTC","account":"0x..","interval":"1m"}, {"op":"unsubscribe", same fields}, {"op":"ping"}. symbol is for ticker, orderbook, trades and candles; account is for orders, fills and account; interval is for candles only.
-// @Description Server frames: {"type":"subscribed","id":"1"}, {"type":"unsubscribed","id":"2"}, {"type":"error","id":"1","code":"...","message":"..."}, {"type":"pong"}, and data as {"type":"<channel>","venue":"...","symbol":"...","account":"...","data":<the matching REST reply>,"ts":<unix ms>}. A new subscriber gets the latest snapshot at once; after that a frame is sent only when the data changes.
-// @Description Market channels need markets:read; orders, fills and account need trading:read and an account the caller owns. Limits: STREAM_MAX_SUBSCRIPTIONS (default 50) per connection, STREAM_MAX_CONNECTIONS_PER_PRINCIPAL (default 10) per caller, a server ping every STREAM_PING_INTERVAL (default 20s), and a client that cannot keep up is closed with 1008.
+// @Summary Stream market and account data
+// @Description Opens a WebSocket for live market and account data.
+// @Description
+// @Description Sign in with an `Authorization: Bearer` header on the upgrade. A browser can instead send an `auth` message with its key first, within 5 seconds.
+// @Description
+// @Description | `op` | What it does |
+// @Description | --- | --- |
+// @Description | `auth` | Signs in with `token`. Must be the first message when no header was sent. |
+// @Description | `subscribe` | Starts a channel. Echo an `id` to match the reply. |
+// @Description | `unsubscribe` | Stops a channel. Takes the same fields as `subscribe`. |
+// @Description | `ping` | Asks the server to answer `pong`. |
+// @Description
+// @Description | Channel | Fields | Needs |
+// @Description | --- | --- | --- |
+// @Description | `ticker`, `orderbook`, `trades` | `venue`, `symbol` | `markets:read` |
+// @Description | `candles` | `venue`, `symbol`, `interval` | `markets:read` |
+// @Description | `orders`, `fills`, `account` | `venue`, `account` | `trading:read` |
+// @Description
+// @Description | Server `type` | Meaning |
+// @Description | --- | --- |
+// @Description | `subscribed`, `unsubscribed` | Confirms your `op`, with its `id`. |
+// @Description | `error` | Refuses an `op`, with `code` and `message`. |
+// @Description | `pong` | Answers your `ping`. |
+// @Description | A channel name | Data. `data` holds the matching REST reply and `ts` the time in Unix milliseconds. |
+// @Description
+// @Description - A new subscription gets the latest snapshot at once, then a frame only when the data changes.
+// @Description - Account channels need a wallet of one of your customers.
+// @Description - Limits: 50 subscriptions per connection and 10 connections per app.
+// @Description - The server pings every 20 seconds. It closes a client that cannot keep up, or whose first message is not `auth` when it must be, with code `1008`.
 // @Tags stream
 // @Security BearerAuth
 // @Security ApiKeyAuth

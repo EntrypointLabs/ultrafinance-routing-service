@@ -486,9 +486,15 @@ info:
 paths:
   /healthz:
     get:
-      description: Liveness probe. Answers {"status":"degraded"} while the business
-        Redis is down and Postgres counts rate limits in its place. Public; rate limited
-        per client IP.
+      description: |-
+        Reports whether the service is up.
+
+        | `status` | Meaning |
+        | --- | --- |
+        | `ok` | The service is running normally. |
+        | `degraded` | The service is running on its backup rate limit store. |
+
+        - Needs no API key. Calls are rate limited per IP address.
       produces:
       - application/json
       responses:
@@ -503,13 +509,16 @@ paths:
           description: Rate limit exceeded
           schema:
             $ref: '#/definitions/httperror.Response'
-      summary: Health check
+      summary: Check service health
       tags:
       - health
   /v1/{venue}/accounts/{account}:
     get:
-      description: Returns the balances and positions of an account the caller may
-        act on. API keys need trading:read.
+      description: |-
+        Returns an account's balances and positions.
+
+        - The account must be a wallet of one of your customers.
+        - Needs `trading:read`.
       parameters:
       - description: Venue name
         enum:
@@ -581,16 +590,22 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
-      summary: Get account state
+      summary: Get an account
       tags:
       - accounts
   /v1/{venue}/accounts/{account}/deposit:
     post:
       consumes:
       - application/json
-      description: Converts USDC from the account's wallet and deposits it into its
-        cross-margin trader account. Requires Idempotency-Key. API keys need trading:write;
-        test keys are refused (403 test_key_read_only).
+      description: |-
+        Moves USDC from the wallet into the trader account.
+
+        - `amount` is a positive decimal string, in USDC.
+        - The USDC is converted and deposited into the account's cross-margin trader account.
+        - Only Phoenix supports this. Other venues answer `501` `unsupported`.
+        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
       - description: Venue name
         enum:
@@ -659,8 +674,12 @@ paths:
       - accounts
   /v1/{venue}/accounts/{account}/fills:
     get:
-      description: Returns the completed trades for an account the caller may act
-        on. API keys need trading:read.
+      description: |-
+        Lists an account's completed trades.
+
+        - `limit` sets how many: 100 by default, 1,000 at most.
+        - The account must be a wallet of one of your customers.
+        - Needs `trading:read`.
       parameters:
       - description: Venue name
         enum:
@@ -678,8 +697,7 @@ paths:
         name: account
         required: true
         type: string
-      - description: Number of fills, 1 to PAGE_MAX_LIMIT (default 1000); defaults
-          to PAGE_DEFAULT_LIMIT (default 100)
+      - description: Number of fills, 1 to 1000; defaults to 100
         in: query
         minimum: 1
         name: limit
@@ -745,11 +763,19 @@ paths:
       - accounts
   /v1/{venue}/accounts/{account}/orders:
     delete:
-      description: Cancels every open order for an account the caller may act on,
-        optionally for one market only. Requires Idempotency-Key. If some cancels
-        succeed and others fail the reply is 207 with per-leg errors; if none succeed
-        the normal error status is returned. API keys need trading:write; test keys
-        are refused (403 test_key_read_only).
+      description: |-
+        Cancels every open order on an account.
+
+        | Status | Meaning |
+        | --- | --- |
+        | `200` | Every cancel worked. |
+        | `207` | Some cancels failed. `results` lists the ones that worked and `errors` the ones that failed. |
+        | `4xx`, `5xx` | No cancel worked. The body is a normal error. |
+
+        - Pass `symbol` to cancel orders in one market only.
+        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
       - description: Venue name
         enum:
@@ -857,8 +883,11 @@ paths:
       tags:
       - orders
     get:
-      description: Returns the orders still waiting to fill for an account the caller
-        may act on. API keys need trading:read.
+      description: |-
+        Lists an account's orders that are still open.
+
+        - The account must be a wallet of one of your customers.
+        - Needs `trading:read`.
       parameters:
       - description: Venue name
         enum:
@@ -937,8 +966,12 @@ paths:
       - accounts
   /v1/{venue}/accounts/{account}/orders/history:
     get:
-      description: Returns past orders for an account the caller may act on. API keys
-        need trading:read.
+      description: |-
+        Lists an account's past orders.
+
+        - `limit` sets how many: 100 by default, 1,000 at most.
+        - The account must be a wallet of one of your customers.
+        - Needs `trading:read`.
       parameters:
       - description: Venue name
         enum:
@@ -956,8 +989,7 @@ paths:
         name: account
         required: true
         type: string
-      - description: Number of orders, 1 to PAGE_MAX_LIMIT (default 1000); defaults
-          to PAGE_DEFAULT_LIMIT (default 100)
+      - description: Number of orders, 1 to 1000; defaults to 100
         in: query
         minimum: 1
         name: limit
@@ -1018,15 +1050,20 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
-      summary: List order history
+      summary: List past orders
       tags:
       - accounts
   /v1/{venue}/accounts/{account}/register:
     post:
-      description: Has the venue's onboarder create the account's cross-margin trader
-        account and grant it its trading and collateral capabilities; one that already
-        has them answers status registered. Requires Idempotency-Key. API keys need
-        trading:write; test keys are refused (403 test_key_read_only).
+      description: |-
+        Creates an account's trader account on the venue.
+
+        - The venue creates a cross-margin trader account and grants it trading and collateral rights.
+        - An account that is already set up answers with `status` `registered`.
+        - Only Phoenix supports this. Other venues answer `501` `unsupported`.
+        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
       - description: Venue name
         enum:
@@ -1087,9 +1124,15 @@ paths:
     post:
       consumes:
       - application/json
-      description: Withdraws free collateral from a healthy cross-margin trader account
-        and converts it to USDC in the wallet. Requires Idempotency-Key. API keys
-        need trading:write; test keys are refused (403 test_key_read_only).
+      description: |-
+        Moves free collateral back to the wallet as USDC.
+
+        - `amount` is a positive decimal string, in USDC.
+        - The trader account must be healthy, and `amount` must not exceed its free collateral. Otherwise the call answers `422`.
+        - Only Phoenix supports this. Other venues answer `501` `unsupported`.
+        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
       - description: Venue name
         enum:
@@ -1157,21 +1200,35 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
-      summary: Withdraw free collateral
+      summary: Withdraw collateral
       tags:
       - accounts
   /v1/{venue}/markets:
     get:
-      description: 'Returns the venue''s markets sorted by symbol, with each market''s
-        status (active, reduce_only, closed or resolved; the venue''s own word is
-        in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd,
-        openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction
-        markets) and listedAt, each null when the venue does not give it. Any valid
-        user or service token may read it, so a service with only a read scope can
-        sync the catalog. Without limit the whole list is returned; with limit, at
-        most that many markets after cursor are returned and the X-Next-Cursor header
-        holds the cursor of the next page, absent on the last page. API keys need
-        markets:read.'
+      description: |-
+        Lists a venue's markets, sorted by symbol.
+
+        | `status` | Meaning |
+        | --- | --- |
+        | `active` | Open for trading. |
+        | `reduce_only` | Open only to orders that shrink a position. |
+        | `closed` | Not trading. |
+        | `resolved` | A prediction market that has settled with a final outcome. |
+
+        | Field | Markets | Meaning |
+        | --- | --- | --- |
+        | `volume24hUsd` | All | Volume over the last 24 hours, in USD |
+        | `liquidityUsd` | All | Liquidity, in USD |
+        | `openInterestUsd` | Perpetuals | Open interest, in USD |
+        | `volume24hContracts` | Prediction | Volume over the last 24 hours, in contracts |
+        | `openInterestContracts` | Prediction | Open interest, in contracts |
+        | `listedAt` | All | When the market was listed |
+
+        - Each figure is `null` when the venue does not report it.
+        - `extra.venueStatus` holds the venue's own status word.
+        - `extra.usdEstimated` is `"true"` when USD figures are estimated from contracts at the mid price.
+        - Omit `limit` to get every market. With `limit`, the `X-Next-Cursor` header holds the cursor of the next page. The last page has no such header.
+        - Needs `markets:read`.
       parameters:
       - description: Venue name
         enum:
@@ -1184,8 +1241,7 @@ paths:
         name: venue
         required: true
         type: string
-      - description: Markets per page, 1 to PAGE_MAX_LIMIT (default 1000); omit for
-          the whole list
+      - description: Markets per page, 1 to 1000; omit for the whole list
         in: query
         minimum: 1
         name: limit
@@ -1258,8 +1314,11 @@ paths:
       - markets
   /v1/{venue}/markets/{symbol}:
     get:
-      description: Returns the details and trading rules of one market. API keys need
-        markets:read.
+      description: |-
+        Returns one market's details and trading rules.
+
+        - URL-encode a symbol that contains `:`, such as `xyz%3ATSLA`.
+        - Needs `markets:read`.
       parameters:
       - description: Venue name
         enum:
@@ -1331,13 +1390,22 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
-      summary: Get market
+      summary: Get a market
       tags:
       - markets
   /v1/{venue}/markets/{symbol}/candles:
     get:
-      description: Returns price history bars for a market over a time window. from
-        must be before to. API keys need markets:read.
+      description: |-
+        Returns a market's price candles over a time window.
+
+        | Parameter | Rule |
+        | --- | --- |
+        | `interval` | Required. In the venue's own format, such as `1m`. |
+        | `from` | Unix seconds or RFC 3339. Defaults to 24 hours before `to`. |
+        | `to` | Unix seconds or RFC 3339. Defaults to now. |
+
+        - `from` must be before `to`, or the call answers `400` `bad_request`.
+        - Needs `markets:read`.
       parameters:
       - description: Venue name
         enum:
@@ -1361,8 +1429,8 @@ paths:
         name: interval
         required: true
         type: string
-      - description: Window start as unix seconds or RFC3339; defaults to to minus
-          CANDLE_DEFAULT_LOOKBACK (default 24h)
+      - description: Window start as unix seconds or RFC3339; defaults to 24 hours
+          before to
         in: query
         name: from
         type: string
@@ -1430,8 +1498,11 @@ paths:
       - markets
   /v1/{venue}/markets/{symbol}/orderbook:
     get:
-      description: Returns the current bids and asks for a market, up to the requested
-        depth. API keys need markets:read.
+      description: |-
+        Returns a market's current bids and asks.
+
+        - `depth` sets the levels per side: 20 by default, 500 at most.
+        - Needs `markets:read`.
       parameters:
       - description: Venue name
         enum:
@@ -1450,8 +1521,7 @@ paths:
         name: symbol
         required: true
         type: string
-      - description: Levels per side, 1 to ORDERBOOK_MAX_DEPTH (default 500); defaults
-          to ORDERBOOK_DEFAULT_DEPTH (default 20)
+      - description: Levels per side, 1 to 500; defaults to 20
         in: query
         minimum: 1
         name: depth
@@ -1509,12 +1579,16 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
-      summary: Get order book
+      summary: Get the order book
       tags:
       - markets
   /v1/{venue}/markets/{symbol}/ticker:
     get:
-      description: Returns the latest price summary for a market. API keys need markets:read.
+      description: |-
+        Returns a market's latest prices and activity.
+
+        - Fields the venue does not report are left out.
+        - Needs `markets:read`.
       parameters:
       - description: Venue name
         enum:
@@ -1586,12 +1660,16 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
-      summary: Get ticker
+      summary: Get the ticker
       tags:
       - markets
   /v1/{venue}/markets/{symbol}/trades:
     get:
-      description: Returns the most recent trades for a market. API keys need markets:read.
+      description: |-
+        Lists a market's most recent trades.
+
+        - `limit` sets how many: 100 by default, 1,000 at most.
+        - Needs `markets:read`.
       parameters:
       - description: Venue name
         enum:
@@ -1610,8 +1688,7 @@ paths:
         name: symbol
         required: true
         type: string
-      - description: Number of trades, 1 to PAGE_MAX_LIMIT (default 1000); defaults
-          to PAGE_DEFAULT_LIMIT (default 100)
+      - description: Number of trades, 1 to 1000; defaults to 100
         in: query
         minimum: 1
         name: limit
@@ -1678,9 +1755,18 @@ paths:
     delete:
       consumes:
       - application/json
-      description: Cancels one order by orderId or clientId for an account the caller
-        may act on. Requires Idempotency-Key. API keys need trading:write; test keys
-        are refused (403 test_key_read_only).
+      description: |-
+        Cancels one order on an account.
+
+        | Field | Rule |
+        | --- | --- |
+        | `account` | Required. A wallet of one of your customers. |
+        | `symbol` | Required. The order's market. |
+        | `orderId` or `clientId` | Required. Send either one. |
+
+        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
       - description: Venue name
         enum:
@@ -1781,12 +1867,29 @@ paths:
     post:
       consumes:
       - application/json
-      description: 'Validates and submits an order. Requires Idempotency-Key; a replay
-        returns the stored response with Idempotent-Replayed: true. When clientId
-        is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key)
-        in hex. A Solana order sent but not yet confirmed returns 200 with status
-        pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT.
-        API keys need trading:write; test keys are refused (403 test_key_read_only).'
+      description: |-
+        Sends an order to the venue.
+
+        | Field | Rule |
+        | --- | --- |
+        | `account` | Required. A wallet of one of your customers. |
+        | `symbol` | Required. The market symbol. |
+        | `side` | Required. `buy` or `sell`. |
+        | `type` | Required. `limit` or `market`. |
+        | `size` | Required. A positive decimal string. |
+        | `price` | Required for `limit` orders. Optional for `market` orders. |
+        | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
+        | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+        | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+
+        - Decimal strings have up to 20 whole digits and 18 decimal places.
+        - Unknown fields in the body answer `400` `bad_request`.
+        - Without `clientId`, the API derives one from the `Idempotency-Key`: `0x` and the first 16 bytes of its SHA-256 hash, in hex.
+        - `status` is the venue's answer, such as `open`, `filled` or `pending`. A Solana order that is sent but not yet confirmed comes back `pending` with `txId` set.
+        - The order keeps running if you disconnect.
+        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
       - description: Venue name
         enum:
@@ -1888,10 +1991,25 @@ paths:
     post:
       consumes:
       - application/json
-      description: 'Validates an order and returns its estimated price and cost without
-        placing it. Read-only: no Idempotency-Key. The caller must be allowed to act
-        on the body account. Numeric fields are positive decimal strings matching
-        ^\d{1,20}(\.\d{1,18})?$. API keys need trading:read.'
+      description: |-
+        Prices an order without placing it.
+
+        | Field | Rule |
+        | --- | --- |
+        | `account` | Required. A wallet of one of your customers. |
+        | `symbol` | Required. The market symbol. |
+        | `side` | Required. `buy` or `sell`. |
+        | `type` | Required. `limit` or `market`. |
+        | `size` | Required. A positive decimal string. |
+        | `price` | Required for `limit` orders. Optional for `market` orders. |
+        | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
+        | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+        | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+
+        - Decimal strings have up to 20 whole digits and 18 decimal places.
+        - Unknown fields in the body answer `400` `bad_request`.
+        - Takes no `Idempotency-Key`, because nothing is placed.
+        - Needs `trading:read`.
       parameters:
       - description: Venue name
         enum:
@@ -1973,8 +2091,12 @@ paths:
       - orders
   /v1/venues:
     get:
-      description: Returns the names of the configured venues in alphabetical order.
-        API keys need markets:read.
+      description: |-
+        Lists the trading venues the API serves.
+
+        - Names come back in alphabetical order.
+        - Use a name as the `{venue}` path segment of other routes.
+        - Needs `markets:read`.
       produces:
       - application/json
       responses:
@@ -2017,10 +2139,34 @@ paths:
   /v1/ws:
     get:
       description: |-
-        Upgrades to a WebSocket that pushes market and account data. Sign in with an Authorization: Bearer header on the upgrade (API key or JWT), or, for browsers, send {"op":"auth","token":"uf_pk_..."} as the first message within STREAM_AUTH_TIMEOUT (default 5s); anything else first closes the socket with 1008.
-        Client ops: {"op":"subscribe","id":"1","channel":"ticker|orderbook|trades|candles|orders|fills|account","venue":"hyperliquid","symbol":"BTC","account":"0x..","interval":"1m"}, {"op":"unsubscribe", same fields}, {"op":"ping"}. symbol is for ticker, orderbook, trades and candles; account is for orders, fills and account; interval is for candles only.
-        Server frames: {"type":"subscribed","id":"1"}, {"type":"unsubscribed","id":"2"}, {"type":"error","id":"1","code":"...","message":"..."}, {"type":"pong"}, and data as {"type":"<channel>","venue":"...","symbol":"...","account":"...","data":<the matching REST reply>,"ts":<unix ms>}. A new subscriber gets the latest snapshot at once; after that a frame is sent only when the data changes.
-        Market channels need markets:read; orders, fills and account need trading:read and an account the caller owns. Limits: STREAM_MAX_SUBSCRIPTIONS (default 50) per connection, STREAM_MAX_CONNECTIONS_PER_PRINCIPAL (default 10) per caller, a server ping every STREAM_PING_INTERVAL (default 20s), and a client that cannot keep up is closed with 1008.
+        Opens a WebSocket for live market and account data.
+
+        Sign in with an `Authorization: Bearer` header on the upgrade. A browser can instead send an `auth` message with its key first, within 5 seconds.
+
+        | `op` | What it does |
+        | --- | --- |
+        | `auth` | Signs in with `token`. Must be the first message when no header was sent. |
+        | `subscribe` | Starts a channel. Echo an `id` to match the reply. |
+        | `unsubscribe` | Stops a channel. Takes the same fields as `subscribe`. |
+        | `ping` | Asks the server to answer `pong`. |
+
+        | Channel | Fields | Needs |
+        | --- | --- | --- |
+        | `ticker`, `orderbook`, `trades` | `venue`, `symbol` | `markets:read` |
+        | `candles` | `venue`, `symbol`, `interval` | `markets:read` |
+        | `orders`, `fills`, `account` | `venue`, `account` | `trading:read` |
+
+        | Server `type` | Meaning |
+        | --- | --- |
+        | `subscribed`, `unsubscribed` | Confirms your `op`, with its `id`. |
+        | `error` | Refuses an `op`, with `code` and `message`. |
+        | `pong` | Answers your `ping`. |
+        | A channel name | Data. `data` holds the matching REST reply and `ts` the time in Unix milliseconds. |
+
+        - A new subscription gets the latest snapshot at once, then a frame only when the data changes.
+        - Account channels need a wallet of one of your customers.
+        - Limits: 50 subscriptions per connection and 10 connections per app.
+        - The server pings every 20 seconds. It closes a client that cannot keep up, or whose first message is not `auth` when it must be, with code `1008`.
       parameters:
       - description: Bearer API key or JWT; omit it to sign in with the first message
         in: header
@@ -2061,7 +2207,7 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
-      summary: WebSocket stream
+      summary: Stream market and account data
       tags:
       - stream
 securityDefinitions:

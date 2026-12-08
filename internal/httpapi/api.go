@@ -163,8 +163,15 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 }
 
 // health replies that the service is up, and "degraded" while the rate limit has lost the business Redis.
-// @Summary Health check
-// @Description Liveness probe. Answers {"status":"degraded"} while the business Redis is down and Postgres counts rate limits in its place. Public; rate limited per client IP.
+// @Summary Check service health
+// @Description Reports whether the service is up.
+// @Description
+// @Description | `status` | Meaning |
+// @Description | --- | --- |
+// @Description | `ok` | The service is running normally. |
+// @Description | `degraded` | The service is running on its backup rate limit store. |
+// @Description
+// @Description - Needs no API key. Calls are rate limited per IP address.
 // @Tags health
 // @Produce json
 // @Success 200 {object} map[string]string "{\"status\":\"ok\"}, or {\"status\":\"degraded\"} while the business Redis is down"
@@ -293,7 +300,11 @@ func (a *API) client(c *gin.Context) (venue.Client, error) {
 
 // venues lists the names of all venues the service can talk to, in alphabetical order.
 // @Summary List venues
-// @Description Returns the names of the configured venues in alphabetical order. API keys need markets:read.
+// @Description Lists the trading venues the API serves.
+// @Description
+// @Description - Names come back in alphabetical order.
+// @Description - Use a name as the `{venue}` path segment of other routes.
+// @Description - Needs `markets:read`.
 // @Tags venues
 // @Produce json
 // @Security BearerAuth
@@ -316,13 +327,35 @@ func (a *API) venues(c *gin.Context) {
 
 // markets returns the markets listed on the venue, sorted by symbol, all at once or a page at a time.
 // @Summary List markets
-// @Description Returns the venue's markets sorted by symbol, with each market's status (active, reduce_only, closed or resolved; the venue's own word is in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd, openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction markets) and listedAt, each null when the venue does not give it. Any valid user or service token may read it, so a service with only a read scope can sync the catalog. Without limit the whole list is returned; with limit, at most that many markets after cursor are returned and the X-Next-Cursor header holds the cursor of the next page, absent on the last page. API keys need markets:read.
+// @Description Lists a venue's markets, sorted by symbol.
+// @Description
+// @Description | `status` | Meaning |
+// @Description | --- | --- |
+// @Description | `active` | Open for trading. |
+// @Description | `reduce_only` | Open only to orders that shrink a position. |
+// @Description | `closed` | Not trading. |
+// @Description | `resolved` | A prediction market that has settled with a final outcome. |
+// @Description
+// @Description | Field | Markets | Meaning |
+// @Description | --- | --- | --- |
+// @Description | `volume24hUsd` | All | Volume over the last 24 hours, in USD |
+// @Description | `liquidityUsd` | All | Liquidity, in USD |
+// @Description | `openInterestUsd` | Perpetuals | Open interest, in USD |
+// @Description | `volume24hContracts` | Prediction | Volume over the last 24 hours, in contracts |
+// @Description | `openInterestContracts` | Prediction | Open interest, in contracts |
+// @Description | `listedAt` | All | When the market was listed |
+// @Description
+// @Description - Each figure is `null` when the venue does not report it.
+// @Description - `extra.venueStatus` holds the venue's own status word.
+// @Description - `extra.usdEstimated` is `"true"` when USD figures are estimated from contracts at the mid price.
+// @Description - Omit `limit` to get every market. With `limit`, the `X-Next-Cursor` header holds the cursor of the next page. The last page has no such header.
+// @Description - Needs `markets:read`.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
 // @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
-// @Param limit query int false "Markets per page, 1 to PAGE_MAX_LIMIT (default 1000); omit for the whole list" minimum(1)
+// @Param limit query int false "Markets per page, 1 to 1000; omit for the whole list" minimum(1)
 // @Param cursor query string false "X-Next-Cursor from the previous page; omit for the first page"
 // @Success 200 {array} venue.Market
 // @Header 200 {string} X-Next-Cursor "Cursor of the next page; absent on the last page"
@@ -375,8 +408,11 @@ func pageMarkets(ms []venue.Market, cursor string, limit int) ([]venue.Market, s
 }
 
 // market returns the details of one market by its symbol.
-// @Summary Get market
-// @Description Returns the details and trading rules of one market. API keys need markets:read.
+// @Summary Get a market
+// @Description Returns one market's details and trading rules.
+// @Description
+// @Description - URL-encode a symbol that contains `:`, such as `xyz%3ATSLA`.
+// @Description - Needs `markets:read`.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
@@ -406,15 +442,18 @@ func (a *API) market(c *gin.Context) {
 }
 
 // orderBook returns the current buy and sell prices for a market, up to the requested depth.
-// @Summary Get order book
-// @Description Returns the current bids and asks for a market, up to the requested depth. API keys need markets:read.
+// @Summary Get the order book
+// @Description Returns a market's current bids and asks.
+// @Description
+// @Description - `depth` sets the levels per side: 20 by default, 500 at most.
+// @Description - Needs `markets:read`.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
 // @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
-// @Param depth query int false "Levels per side, 1 to ORDERBOOK_MAX_DEPTH (default 500); defaults to ORDERBOOK_DEFAULT_DEPTH (default 20)" minimum(1)
+// @Param depth query int false "Levels per side, 1 to 500; defaults to 20" minimum(1)
 // @Success 200 {object} venue.OrderBook
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
@@ -443,14 +482,17 @@ func (a *API) orderBook(c *gin.Context) {
 
 // trades returns the most recent trades for a market.
 // @Summary List recent trades
-// @Description Returns the most recent trades for a market. API keys need markets:read.
+// @Description Lists a market's most recent trades.
+// @Description
+// @Description - `limit` sets how many: 100 by default, 1,000 at most.
+// @Description - Needs `markets:read`.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
 // @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
-// @Param limit query int false "Number of trades, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
+// @Param limit query int false "Number of trades, 1 to 1000; defaults to 100" minimum(1)
 // @Success 200 {array} venue.Trade
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
@@ -479,7 +521,16 @@ func (a *API) trades(c *gin.Context) {
 
 // candles returns price history bars for a market over a time window.
 // @Summary List candles
-// @Description Returns price history bars for a market over a time window. from must be before to. API keys need markets:read.
+// @Description Returns a market's price candles over a time window.
+// @Description
+// @Description | Parameter | Rule |
+// @Description | --- | --- |
+// @Description | `interval` | Required. In the venue's own format, such as `1m`. |
+// @Description | `from` | Unix seconds or RFC 3339. Defaults to 24 hours before `to`. |
+// @Description | `to` | Unix seconds or RFC 3339. Defaults to now. |
+// @Description
+// @Description - `from` must be before `to`, or the call answers `400` `bad_request`.
+// @Description - Needs `markets:read`.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
@@ -487,7 +538,7 @@ func (a *API) trades(c *gin.Context) {
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Param interval query string true "Candle interval, in the venue's own format (for example 1m)"
-// @Param from query string false "Window start as unix seconds or RFC3339; defaults to to minus CANDLE_DEFAULT_LOOKBACK (default 24h)"
+// @Param from query string false "Window start as unix seconds or RFC3339; defaults to 24 hours before to"
 // @Param to query string false "Window end as unix seconds or RFC3339; defaults to now"
 // @Success 200 {array} venue.Candle
 // @Failure 400 {object} httperror.Response "Invalid input"
@@ -527,8 +578,11 @@ func (a *API) candles(c *gin.Context) {
 }
 
 // ticker returns the latest price summary for a market.
-// @Summary Get ticker
-// @Description Returns the latest price summary for a market. API keys need markets:read.
+// @Summary Get the ticker
+// @Description Returns a market's latest prices and activity.
+// @Description
+// @Description - Fields the venue does not report are left out.
+// @Description - Needs `markets:read`.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
@@ -558,8 +612,11 @@ func (a *API) ticker(c *gin.Context) {
 }
 
 // accountState returns the balances and positions of an account the caller may access.
-// @Summary Get account state
-// @Description Returns the balances and positions of an account the caller may act on. API keys need trading:read.
+// @Summary Get an account
+// @Description Returns an account's balances and positions.
+// @Description
+// @Description - The account must be a wallet of one of your customers.
+// @Description - Needs `trading:read`.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
@@ -590,7 +647,10 @@ func (a *API) accountState(c *gin.Context) {
 
 // openOrders returns the orders still waiting to fill for an account.
 // @Summary List open orders
-// @Description Returns the orders still waiting to fill for an account the caller may act on. API keys need trading:read.
+// @Description Lists an account's orders that are still open.
+// @Description
+// @Description - The account must be a wallet of one of your customers.
+// @Description - Needs `trading:read`.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
@@ -620,15 +680,19 @@ func (a *API) openOrders(c *gin.Context) {
 }
 
 // orderHistory returns past orders for an account.
-// @Summary List order history
-// @Description Returns past orders for an account the caller may act on. API keys need trading:read.
+// @Summary List past orders
+// @Description Lists an account's past orders.
+// @Description
+// @Description - `limit` sets how many: 100 by default, 1,000 at most.
+// @Description - The account must be a wallet of one of your customers.
+// @Description - Needs `trading:read`.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
 // @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
-// @Param limit query int false "Number of orders, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
+// @Param limit query int false "Number of orders, 1 to 1000; defaults to 100" minimum(1)
 // @Success 200 {array} venue.Order
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
@@ -653,14 +717,18 @@ func (a *API) orderHistory(c *gin.Context) {
 
 // fills returns the completed trades for an account.
 // @Summary List fills
-// @Description Returns the completed trades for an account the caller may act on. API keys need trading:read.
+// @Description Lists an account's completed trades.
+// @Description
+// @Description - `limit` sets how many: 100 by default, 1,000 at most.
+// @Description - The account must be a wallet of one of your customers.
+// @Description - Needs `trading:read`.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
 // @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
-// @Param limit query int false "Number of fills, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
+// @Param limit query int false "Number of fills, 1 to 1000; defaults to 100" minimum(1)
 // @Success 200 {array} venue.Fill
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
@@ -685,7 +753,24 @@ func (a *API) fills(c *gin.Context) {
 
 // quote checks an order and returns what it would cost without placing it.
 // @Summary Quote an order
-// @Description Validates an order and returns its estimated price and cost without placing it. Read-only: no Idempotency-Key. The caller must be allowed to act on the body account. Numeric fields are positive decimal strings matching ^\d{1,20}(\.\d{1,18})?$. API keys need trading:read.
+// @Description Prices an order without placing it.
+// @Description
+// @Description | Field | Rule |
+// @Description | --- | --- |
+// @Description | `account` | Required. A wallet of one of your customers. |
+// @Description | `symbol` | Required. The market symbol. |
+// @Description | `side` | Required. `buy` or `sell`. |
+// @Description | `type` | Required. `limit` or `market`. |
+// @Description | `size` | Required. A positive decimal string. |
+// @Description | `price` | Required for `limit` orders. Optional for `market` orders. |
+// @Description | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
+// @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+// @Description | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+// @Description
+// @Description - Decimal strings have up to 20 whole digits and 18 decimal places.
+// @Description - Unknown fields in the body answer `400` `bad_request`.
+// @Description - Takes no `Idempotency-Key`, because nothing is placed.
+// @Description - Needs `trading:read`.
 // @Tags orders
 // @Accept json
 // @Produce json
@@ -718,7 +803,28 @@ func (a *API) quote(c *gin.Context) {
 
 // placeOrder checks and sends a new order, using the request key as the order ID when none is given.
 // @Summary Place an order
-// @Description Validates and submits an order. Requires Idempotency-Key; a replay returns the stored response with Idempotent-Replayed: true. When clientId is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key) in hex. A Solana order sent but not yet confirmed returns 200 with status pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT. API keys need trading:write; test keys are refused (403 test_key_read_only).
+// @Description Sends an order to the venue.
+// @Description
+// @Description | Field | Rule |
+// @Description | --- | --- |
+// @Description | `account` | Required. A wallet of one of your customers. |
+// @Description | `symbol` | Required. The market symbol. |
+// @Description | `side` | Required. `buy` or `sell`. |
+// @Description | `type` | Required. `limit` or `market`. |
+// @Description | `size` | Required. A positive decimal string. |
+// @Description | `price` | Required for `limit` orders. Optional for `market` orders. |
+// @Description | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
+// @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+// @Description | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+// @Description
+// @Description - Decimal strings have up to 20 whole digits and 18 decimal places.
+// @Description - Unknown fields in the body answer `400` `bad_request`.
+// @Description - Without `clientId`, the API derives one from the `Idempotency-Key`: `0x` and the first 16 bytes of its SHA-256 hash, in hex.
+// @Description - `status` is the venue's answer, such as `open`, `filled` or `pending`. A Solana order that is sent but not yet confirmed comes back `pending` with `txId` set.
+// @Description - The order keeps running if you disconnect.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+// @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags orders
 // @Accept json
 // @Produce json
@@ -757,7 +863,17 @@ func (a *API) placeOrder(c *gin.Context) {
 
 // cancelOrder cancels one order for an account the caller may access.
 // @Summary Cancel an order
-// @Description Cancels one order by orderId or clientId for an account the caller may act on. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
+// @Description Cancels one order on an account.
+// @Description
+// @Description | Field | Rule |
+// @Description | --- | --- |
+// @Description | `account` | Required. A wallet of one of your customers. |
+// @Description | `symbol` | Required. The order's market. |
+// @Description | `orderId` or `clientId` | Required. Send either one. |
+// @Description
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+// @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags orders
 // @Accept json
 // @Produce json
@@ -799,7 +915,18 @@ func (a *API) cancelOrder(c *gin.Context) {
 
 // cancelAll cancels every open order for an account, optionally for one market only.
 // @Summary Cancel all orders
-// @Description Cancels every open order for an account the caller may act on, optionally for one market only. Requires Idempotency-Key. If some cancels succeed and others fail the reply is 207 with per-leg errors; if none succeed the normal error status is returned. API keys need trading:write; test keys are refused (403 test_key_read_only).
+// @Description Cancels every open order on an account.
+// @Description
+// @Description | Status | Meaning |
+// @Description | --- | --- |
+// @Description | `200` | Every cancel worked. |
+// @Description | `207` | Some cancels failed. `results` lists the ones that worked and `errors` the ones that failed. |
+// @Description | `4xx`, `5xx` | No cancel worked. The body is a normal error. |
+// @Description
+// @Description - Pass `symbol` to cancel orders in one market only.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+// @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags orders
 // @Produce json
 // @Security BearerAuth
