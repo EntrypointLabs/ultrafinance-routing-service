@@ -64,7 +64,7 @@ func (a *API) collateralMove(c *gin.Context, move func(collateralMover, context.
 // @Description - `amount` is a positive decimal string, in USDC.
 // @Description - The USDC is converted and deposited into the account's cross-margin trader account.
 // @Description - Only Phoenix supports this. Other venues answer `501` `unsupported`.
-// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags accounts
@@ -95,7 +95,7 @@ func (a *API) deposit(c *gin.Context) {
 // @Description - `amount` is a positive decimal string, in USDC.
 // @Description - The trader account must be healthy, and `amount` must not exceed its free collateral. Otherwise the call answers `422`.
 // @Description - Only Phoenix supports this. Other venues answer `501` `unsupported`.
-// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags accounts
@@ -127,7 +127,7 @@ func (a *API) withdraw(c *gin.Context) {
 // @Description - The venue creates a cross-margin trader account and grants it trading and collateral rights.
 // @Description - An account that is already set up answers with `status` `registered`.
 // @Description - Only Phoenix supports this. Other venues answer `501` `unsupported`.
-// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags accounts

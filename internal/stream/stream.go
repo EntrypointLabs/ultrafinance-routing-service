@@ -179,7 +179,7 @@ func New(cfg Config, deps Deps) *Hub {
 // @Description | `op` | What it does |
 // @Description | --- | --- |
 // @Description | `auth` | Signs in with `token`. Must be the first message when no header was sent. |
-// @Description | `subscribe` | Starts a channel. Echo an `id` to match the reply. |
+// @Description | `subscribe` | Starts a channel. Echo an `id` to match the response. |
 // @Description | `unsubscribe` | Stops a channel. Takes the same fields as `subscribe`. |
 // @Description | `ping` | Asks the server to answer `pong`. |
 // @Description
@@ -194,7 +194,7 @@ func New(cfg Config, deps Deps) *Hub {
 // @Description | `subscribed`, `unsubscribed` | Confirms your `op`, with its `id`. |
 // @Description | `error` | Refuses an `op`, with `code` and `message`. |
 // @Description | `pong` | Answers your `ping`. |
-// @Description | A channel name | Data. `data` holds the matching REST reply and `ts` the time in Unix milliseconds. |
+// @Description | A channel name | Data. `data` holds the matching REST response and `ts` the time in Unix milliseconds. |
 // @Description
 // @Description - A new subscription gets the latest snapshot at once, then a frame only when the data changes.
 // @Description - Account channels need a wallet of one of your customers.

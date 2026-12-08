@@ -822,7 +822,7 @@ func (a *API) quote(c *gin.Context) {
 // @Description - Without `clientId`, the API derives one from the `Idempotency-Key`: `0x` and the first 16 bytes of its SHA-256 hash, in hex.
 // @Description - `status` is the venue's answer, such as `open`, `filled` or `pending`. A Solana order that is sent but not yet confirmed comes back `pending` with `txId` set.
 // @Description - The order keeps running if you disconnect.
-// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags orders
@@ -871,7 +871,7 @@ func (a *API) placeOrder(c *gin.Context) {
 // @Description | `symbol` | Required. The order's market. |
 // @Description | `orderId` or `clientId` | Required. Send either one. |
 // @Description
-// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags orders
@@ -924,7 +924,7 @@ func (a *API) cancelOrder(c *gin.Context) {
 // @Description | `4xx`, `5xx` | No cancel worked. The body is a normal error. |
 // @Description
 // @Description - Pass `symbol` to cancel orders in one market only.
-// @Description - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+// @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Tags orders

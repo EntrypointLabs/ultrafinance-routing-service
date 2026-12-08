@@ -603,7 +603,7 @@ paths:
         - `amount` is a positive decimal string, in USDC.
         - The USDC is converted and deposited into the account's cross-margin trader account.
         - Only Phoenix supports this. Other venues answer `501` `unsupported`.
-        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
         - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
@@ -773,7 +773,7 @@ paths:
         | `4xx`, `5xx` | No cancel worked. The body is a normal error. |
 
         - Pass `symbol` to cancel orders in one market only.
-        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
         - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
@@ -1061,7 +1061,7 @@ paths:
         - The venue creates a cross-margin trader account and grants it trading and collateral rights.
         - An account that is already set up answers with `status` `registered`.
         - Only Phoenix supports this. Other venues answer `501` `unsupported`.
-        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
         - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
@@ -1130,7 +1130,7 @@ paths:
         - `amount` is a positive decimal string, in USDC.
         - The trader account must be healthy, and `amount` must not exceed its free collateral. Otherwise the call answers `422`.
         - Only Phoenix supports this. Other venues answer `501` `unsupported`.
-        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
         - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
@@ -1764,7 +1764,7 @@ paths:
         | `symbol` | Required. The order's market. |
         | `orderId` or `clientId` | Required. Send either one. |
 
-        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
         - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
@@ -1887,7 +1887,7 @@ paths:
         - Without `clientId`, the API derives one from the `Idempotency-Key`: `0x` and the first 16 bytes of its SHA-256 hash, in hex.
         - `status` is the venue's answer, such as `open`, `filled` or `pending`. A Solana order that is sent but not yet confirmed comes back `pending` with `txId` set.
         - The order keeps running if you disconnect.
-        - Send an `Idempotency-Key` header. A replay returns the stored reply with `Idempotent-Replayed: true`.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
         - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
       parameters:
@@ -2146,7 +2146,7 @@ paths:
         | `op` | What it does |
         | --- | --- |
         | `auth` | Signs in with `token`. Must be the first message when no header was sent. |
-        | `subscribe` | Starts a channel. Echo an `id` to match the reply. |
+        | `subscribe` | Starts a channel. Echo an `id` to match the response. |
         | `unsubscribe` | Stops a channel. Takes the same fields as `subscribe`. |
         | `ping` | Asks the server to answer `pong`. |
 
@@ -2161,7 +2161,7 @@ paths:
         | `subscribed`, `unsubscribed` | Confirms your `op`, with its `id`. |
         | `error` | Refuses an `op`, with `code` and `message`. |
         | `pong` | Answers your `ping`. |
-        | A channel name | Data. `data` holds the matching REST reply and `ts` the time in Unix milliseconds. |
+        | A channel name | Data. `data` holds the matching REST response and `ts` the time in Unix milliseconds. |
 
         - A new subscription gets the latest snapshot at once, then a frame only when the data changes.
         - Account channels need a wallet of one of your customers.
