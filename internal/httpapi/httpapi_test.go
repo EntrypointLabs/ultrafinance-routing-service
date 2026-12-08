@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -35,6 +36,8 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/config"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/httpapi"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/spend"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/testdb"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/vendoring"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
@@ -243,6 +246,10 @@ type fakeClient struct {
 	accounts   atomic.Int32
 	collateral atomic.Int32
 
+	priced   atomic.Int32
+	swap     bool
+	spendErr error
+
 	mu          sync.Mutex
 	gotClientID string
 	placeCtxErr error
@@ -320,6 +327,20 @@ func (f *fakeClient) Fills(context.Context, string, int) ([]venue.Fill, error) {
 func (f *fakeClient) Quote(_ context.Context, r venue.PlaceOrderRequest) (venue.Quote, error) {
 	f.accounts.Add(1)
 	return venue.Quote{Symbol: r.Symbol}, f.err
+}
+
+// SpendUSD counts the call and prices the order like a swap venue when swap is set, else at its size times its price.
+func (f *fakeClient) SpendUSD(_ context.Context, r venue.PlaceOrderRequest) (string, error) {
+	f.priced.Add(1)
+	if f.spendErr != nil {
+		return "", f.spendErr
+	}
+	if f.swap || r.Price == "" {
+		return venue.SwapSpend(r), nil
+	}
+	size, _ := new(big.Rat).SetString(r.Size)
+	price, _ := new(big.Rat).SetString(r.Price)
+	return size.Mul(size, price).FloatString(8), nil
 }
 
 // PlaceOrder counts the order, waits to be released if asked, records what it saw and returns a result.
@@ -1233,6 +1254,16 @@ const (
 	testKey     = "uf_sk_test_t.secret"
 	otherAppKey = "uf_sk_live_other.secret"
 	unknownKey  = "uf_sk_live_nope.secret"
+	agentKey    = "uf_ak_live_bot.secret"
+	freeAgent   = "uf_ak_live_free.secret"
+	zeroAgent   = "uf_ak_live_zero.secret"
+)
+
+// These are the agents behind the agent keys: one with a 100 USD daily limit, one with none and one with a zero limit.
+const (
+	limitedAgentID = "0193f6a2-0000-7000-8000-000000000001"
+	freeAgentID    = "0193f6a2-0000-7000-8000-000000000002"
+	zeroAgentID    = "0193f6a2-0000-7000-8000-000000000003"
 )
 
 // keyFakes are stand-ins for the vendoring and wallet services that count their calls and can be taken down.
@@ -1253,6 +1284,9 @@ func newKeyFakes(t *testing.T) (*keyFakes, *keyauth.Authenticator) {
 		readOnlyKey: {"key_id": "uf_sk_live_ro", "app_id": 12, "kind": "secret", "mode": "live", "scopes": []string{apikey.ScopeMarketsRead}},
 		testKey:     {"key_id": "uf_sk_test_t", "app_id": 12, "kind": "secret", "mode": "test", "scopes": all},
 		otherAppKey: {"key_id": "uf_sk_live_other", "app_id": 13, "kind": "secret", "mode": "live", "scopes": all},
+		agentKey:    {"key_id": "uf_ak_live_bot", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": limitedAgentID, "agent_spend_limit_usd_day": "100.00"},
+		freeAgent:   {"key_id": "uf_ak_live_free", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": freeAgentID},
+		zeroAgent:   {"key_id": "uf_ak_live_zero", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": zeroAgentID, "agent_spend_limit_usd_day": "0.00"},
 	}
 	engine := gin.New()
 	engine.POST("/internal/v1/api-keys/verify", func(c *gin.Context) {
@@ -1463,4 +1497,162 @@ func TestBrowserCORS(t *testing.T) {
 	assert.Equal(t, "https://shop.example", send(http.MethodGet, "uf_pk_live_abc").Header.Get("Access-Control-Allow-Origin"))
 	assert.Empty(t, send(http.MethodGet, "uf_sk_live_abc.secret").Header.Get("Access-Control-Allow-Origin"))
 	assert.Empty(t, send(http.MethodGet, srv.token).Header.Get("Access-Control-Allow-Origin"))
+}
+
+// orderOf returns an order body for acct1 with the given side, size and price; an empty price makes it a market order.
+func orderOf(side, size, price string) string {
+	if price == "" {
+		return `{"account":"acct1","symbol":"BTC-USD","side":"` + side + `","type":"market","size":"` + size + `"}`
+	}
+	return `{"account":"acct1","symbol":"BTC-USD","side":"` + side + `","type":"limit","size":"` + size + `","price":"` + price + `","leverage":"10"}`
+}
+
+// TestAgentDailyLimit checks an agent key's orders are counted against its agent's daily limit: orders past it are refused with what is left, retries count once, certain failures are given back, unknown outcomes stay counted, concurrent orders never pass the limit, leverage never shrinks what counts, swap sells count nothing, and callers that are not agents with a limit are never priced.
+func TestAgentDailyLimit(t *testing.T) {
+	newLimitServer := func(t *testing.T, fc *fakeClient) *testServer {
+		_, keys := newKeyFakes(t)
+		return newServerWith(t, fc, serverOpts{keys: keys, cfg: httpapi.Config{Spending: spend.New(testdb.New(t).DB, 0, nil)}})
+	}
+
+	t.Run("refused past the limit with what is left", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix}
+		srv := newLimitServer(t, fc)
+		for _, key := range []string{"o1", "o2"} {
+			resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", key, orderOf("buy", "0.4", "100"))
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		}
+		resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "o3", orderOf("buy", "0.4", "100"))
+		requireCode(t, resp, body, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+		assert.Contains(t, decodeError(t, body).Error.Message, "only 20.00 USD of the agent's 100.00 USD daily limit is left")
+		assert.EqualValues(t, 2, fc.placed.Load())
+
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "o4", orderOf("buy", "0.2", "100"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, "an order that uses exactly what is left goes through: "+body)
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "o5", orderOf("buy", "0.0001", "100"))
+		requireCode(t, resp, body, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+		assert.EqualValues(t, 3, fc.placed.Load())
+	})
+
+	t.Run("full position value counts whatever the leverage", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Hyperliquid}
+		srv := newLimitServer(t, fc)
+		resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/hyperliquid/orders", "perp", orderOf("sell", "1", "100.01"))
+		requireCode(t, resp, body, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+		assert.Contains(t, decodeError(t, body).Error.Message, "needs 100.01 USD")
+		assert.Zero(t, fc.placed.Load(), "10 USD of margin at 10x counts as the 100.01 USD position")
+	})
+
+	t.Run("idempotent retry counts once", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix}
+		srv := newLimitServer(t, fc)
+		for range 3 {
+			resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "same", orderOf("buy", "0.6", "100"))
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		}
+		assert.EqualValues(t, 1, fc.placed.Load())
+
+		fc.err = errors.New("signer exploded")
+		resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "unclear", orderOf("buy", "0.3", "100"))
+		require.Equal(t, http.StatusInternalServerError, resp.StatusCode, body)
+		fc.err = nil
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "unclear", orderOf("buy", "0.3", "100"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, "a retry after an internal error runs again but counts once: "+body)
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "rest", orderOf("buy", "0.1", "100"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, "60 + 30 + 10 fits the 100 USD limit: "+body)
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "over", orderOf("buy", "0.0001", "100"))
+		requireCode(t, resp, body, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+	})
+
+	t.Run("certain failures are given back and unknown outcomes stay counted", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix}
+		srv := newLimitServer(t, fc)
+		for i, err := range []error{venue.ErrRejected, venue.ErrUpstream, venue.ErrNotFound, venue.ErrUnsupported} {
+			fc.err = err
+			resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "fail"+strconv.Itoa(i), orderOf("buy", "0.9", "100"))
+			require.GreaterOrEqual(t, resp.StatusCode, http.StatusBadRequest, body)
+		}
+		fc.err = venue.ErrUnconfirmed
+		resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "unknown", orderOf("buy", "0.9", "100"))
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, body)
+		fc.err = nil
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "next", orderOf("buy", "0.2", "100"))
+		requireCode(t, resp, body, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+		assert.Contains(t, decodeError(t, body).Error.Message, "only 10.00 USD", "only the unknown outcome still counts")
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "last", orderOf("buy", "0.1", "100"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	})
+
+	t.Run("concurrent orders never pass the limit", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix}
+		srv := newLimitServer(t, fc)
+		var ok, refused atomic.Int32
+		var wg sync.WaitGroup
+		for i := range 12 {
+			wg.Go(func() {
+				req := newRequest(t, context.Background(), srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "c"+strconv.Itoa(i), orderOf("buy", "0.3", "100"))
+				resp, err := http.DefaultClient.Do(req)
+				if !assert.NoError(t, err) {
+					return
+				}
+				_ = resp.Body.Close()
+				switch resp.StatusCode {
+				case http.StatusOK:
+					ok.Add(1)
+				case http.StatusForbidden:
+					refused.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		assert.EqualValues(t, 3, ok.Load())
+		assert.EqualValues(t, 9, refused.Load())
+		assert.EqualValues(t, 3, fc.placed.Load())
+	})
+
+	t.Run("prediction market buys count their size and sells nothing", func(t *testing.T) {
+		fc := &fakeClient{name: venue.JupiterPM, swap: true}
+		srv := newLimitServer(t, fc)
+		resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/jupiter_pm/orders", "yes", orderOf("buy", "100", ""))
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/jupiter_pm/orders", "more", orderOf("buy", "1", ""))
+		requireCode(t, resp, body, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+		resp, body = doAs(t, srv, agentKey, http.MethodPost, "/v1/jupiter_pm/orders", "exit", orderOf("sell", "500", ""))
+		require.Equal(t, http.StatusOK, resp.StatusCode, "selling shares spends nothing, even at the limit: "+body)
+		resp, body = doAs(t, srv, zeroAgent, http.MethodPost, "/v1/jupiter_pm/orders", "zero-buy", orderOf("buy", "1", ""))
+		requireCode(t, resp, body, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+		resp, body = doAs(t, srv, zeroAgent, http.MethodPost, "/v1/jupiter_pm/orders", "zero-sell", orderOf("sell", "1", ""))
+		require.Equal(t, http.StatusOK, resp.StatusCode, "a zero limit blocks spending, not selling: "+body)
+		assert.EqualValues(t, 3, fc.placed.Load())
+	})
+
+	t.Run("other callers are never priced", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix}
+		srv := newLimitServer(t, fc)
+		large := orderOf("buy", "1000", "1000")
+		for i, token := range []string{liveKey, freeAgent, srv.token} {
+			resp, body := doAs(t, srv, token, http.MethodPost, "/v1/phoenix/orders", "free"+strconv.Itoa(i), large)
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		}
+		assert.Zero(t, fc.priced.Load())
+		assert.EqualValues(t, 3, fc.placed.Load())
+	})
+
+	t.Run("pricing failure places nothing", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, spendErr: venue.ErrNotFound}
+		srv := newLimitServer(t, fc)
+		resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "unpriced", orderOf("buy", "0.1", "100"))
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, body)
+		assert.Zero(t, fc.placed.Load())
+	})
+
+	t.Run("no store refuses limited agents only", func(t *testing.T) {
+		_, keys := newKeyFakes(t)
+		fc := &fakeClient{name: venue.Phoenix}
+		srv := newServerWith(t, fc, serverOpts{keys: keys})
+		resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "x1", orderOf("buy", "0.1", "100"))
+		requireCode(t, resp, body, http.StatusServiceUnavailable, httpapi.CodeNotConfigured)
+		resp, body = doAs(t, srv, freeAgent, http.MethodPost, "/v1/phoenix/orders", "x2", orderOf("buy", "0.1", "100"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.EqualValues(t, 1, fc.placed.Load())
+	})
 }

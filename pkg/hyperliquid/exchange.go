@@ -419,6 +419,30 @@ func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (v
 	return res, err
 }
 
+// SpendUSD returns the most USD an order can move, its size times its limit price or a market order's worst price after slippage, so a perp counts its full position size whatever the leverage; a reduce-only order and a spot sell spend nothing.
+func (c *Client) SpendUSD(ctx context.Context, req venue.PlaceOrderRequest) (string, error) {
+	if req.ReduceOnly {
+		return "0", nil
+	}
+	b, err := c.buildOrder(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if b.asset.Spot && req.Side == venue.Sell {
+		return "0", nil
+	}
+	main := b.action.Orders[0]
+	size, err := parsePositive(main.Size, "size")
+	if err != nil {
+		return "", err
+	}
+	price, err := parsePositive(main.Price, "price")
+	if err != nil {
+		return "", err
+	}
+	return ratString(size.Mul(size, price)), nil
+}
+
 // Quote estimates the average price and price impact of an order by walking the current order book.
 func (c *Client) Quote(ctx context.Context, req venue.PlaceOrderRequest) (venue.Quote, error) {
 	size, err := parsePositive(req.Size, "size")

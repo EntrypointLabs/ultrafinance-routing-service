@@ -1201,3 +1201,14 @@ func TestAccountState(t *testing.T) {
 	t.Run("keyed positions", testKeyedPositions)
 	t.Run("chain positions", testChainPositions)
 }
+
+// TestSpendUSD checks a buy spends its size in USD and a sell of shares spends nothing.
+func TestSpendUSD(t *testing.T) {
+	c := &Client{}
+	buy, err := c.SpendUSD(context.Background(), venue.PlaceOrderRequest{Side: venue.Buy, Size: "25"})
+	require.NoError(t, err)
+	require.Equal(t, "25", buy)
+	sell, err := c.SpendUSD(context.Background(), venue.PlaceOrderRequest{Side: venue.Sell, Size: "40"})
+	require.NoError(t, err)
+	require.Equal(t, "0", sell)
+}

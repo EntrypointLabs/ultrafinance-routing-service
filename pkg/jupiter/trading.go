@@ -317,6 +317,11 @@ func (p swapPlan) toQuote() venue.Quote {
 	return q
 }
 
+// SpendUSD returns the USD an order spends: a buy's whole size, and nothing for a sell.
+func (c *Client) SpendUSD(_ context.Context, req venue.PlaceOrderRequest) (string, error) {
+	return venue.SwapSpend(req), nil
+}
+
 // Quote returns the expected price and amounts for a market order without placing it.
 func (c *Client) Quote(ctx context.Context, req venue.PlaceOrderRequest) (venue.Quote, error) {
 	p, err := c.prepare(ctx, req)
@@ -353,7 +358,7 @@ func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (v
 		return venue.OrderResult{}, err
 	}
 	policy.LastValidBlockHeight = lastValid
-	ctx = signer.WithTrade(ctx, signer.Swap(req.Symbol, req.Side == venue.Buy, req.Size))
+	ctx = signer.WithTrade(ctx, signer.Swap(req.Symbol, venue.SwapSpend(req)))
 	sig, err := c.sol.SendSerialized(ctx, req.Account, raw, policy)
 	res, err := solana.SwapOutcome(venue.OrderResult{Venue: venue.Jupiter, Symbol: req.Symbol, ClientID: req.ClientID}, sig, err)
 	if err != nil {

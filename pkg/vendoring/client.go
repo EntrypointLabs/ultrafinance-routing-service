@@ -56,14 +56,16 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// Key is what the vendoring service says about a key it accepted.
+// Key is what the vendoring service says about a key it accepted; an agent key also names its agent and, when the agent has one, its daily spend limit in USD.
 type Key struct {
-	KeyID       string   `json:"key_id"`
-	AppID       int      `json:"app_id"`
-	AppPublicID string   `json:"app_public_id"`
-	Kind        string   `json:"kind"`
-	Mode        string   `json:"mode"`
-	Scopes      []string `json:"scopes"`
+	KeyID                 string   `json:"key_id"`
+	AppID                 int      `json:"app_id"`
+	AppPublicID           string   `json:"app_public_id"`
+	Kind                  string   `json:"kind"`
+	Mode                  string   `json:"mode"`
+	Scopes                []string `json:"scopes"`
+	AgentID               string   `json:"agent_id,omitempty"`
+	AgentSpendLimitUSDDay *string  `json:"agent_spend_limit_usd_day,omitempty"`
 }
 
 // verifyRequest is the body of a verify call.
@@ -145,7 +147,7 @@ func (c *Client) send(ctx context.Context, body []byte) (int, []byte, error) {
 	return resp.StatusCode, data, nil
 }
 
-// decodeKey reads an accepted key and checks it is complete and is the key that was sent.
+// decodeKey reads an accepted key and checks it is complete, names its agent when it is an agent key, and is the key that was sent.
 func decodeKey(data []byte, keyID string) (Key, error) {
 	var k Key
 	if err := json.Unmarshal(data, &k); err != nil {
@@ -155,7 +157,12 @@ func decodeKey(data []byte, keyID string) (Key, error) {
 		return Key{}, fmt.Errorf("%w: incomplete or mismatched key in reply", ErrUnavailable)
 	}
 	switch k.Kind {
-	case apikey.KindSecret, apikey.KindPublishable, apikey.KindAgent:
+	case apikey.KindAgent:
+		if k.AgentID == "" {
+			return Key{}, fmt.Errorf("%w: agent key without its agent in reply", ErrUnavailable)
+		}
+		return k, nil
+	case apikey.KindSecret, apikey.KindPublishable:
 		return k, nil
 	}
 	return Key{}, fmt.Errorf("%w: unknown key kind in reply", ErrUnavailable)

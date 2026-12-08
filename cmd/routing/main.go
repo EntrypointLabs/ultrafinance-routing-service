@@ -37,6 +37,7 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/httpapi"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/idempotency"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/spend"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/stream"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/migrations"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/hyperliquid"
@@ -243,6 +244,9 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	}
 	go jupiterClient.RunCatalog(ctx)
 
+	spending := spend.New(db.DB, spend.DefaultKeep, log)
+	go spending.Run(ctx)
+
 	gin.SetMode(cfg.Server.GinMode)
 	engine, err := httpapi.NewEngine(log, httpapi.EngineConfig{
 		TrustedProxies: cfg.Server.TrustedProxies,
@@ -261,6 +265,7 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 		MaxBodyBytes:   cfg.Server.MaxBodyBytes,
 		CandleLookback: cfg.Server.CandleLookback,
 		JWKS:           jwks(tokens),
+		Spending:       spending,
 	})
 	guards := httpapi.NewGuards(verifier, httpapi.GuardConfig{
 		Keys:             keys,

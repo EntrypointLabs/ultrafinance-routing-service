@@ -199,6 +199,11 @@ func (p orderPlan) quote() venue.Quote {
 	return q
 }
 
+// SpendUSD returns the USD an order spends: a buy's whole size, and nothing for a sell.
+func (c *Client) SpendUSD(_ context.Context, req venue.PlaceOrderRequest) (string, error) {
+	return venue.SwapSpend(req), nil
+}
+
 // Quote builds the order without sending it and returns its expected amounts, price and fee; Jupiter needs the account to build it.
 func (c *Client) Quote(ctx context.Context, req venue.PlaceOrderRequest) (venue.Quote, error) {
 	p, err := c.planOrder(ctx, req)
@@ -236,7 +241,7 @@ func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (v
 	if err != nil {
 		return venue.OrderResult{}, fmt.Errorf("jupiter pm: %w", err)
 	}
-	ctx = signer.WithTrade(ctx, signer.Swap(req.Symbol, p.buy(), req.Size))
+	ctx = signer.WithTrade(ctx, signer.Swap(req.Symbol, venue.SwapSpend(req)))
 	sig, err := c.sol.SendSerialized(ctx, req.Account, raw, c.orderPolicy(p))
 	res, err := solana.SwapOutcome(venue.OrderResult{Venue: venue.JupiterPM, Symbol: req.Symbol, ClientID: req.ClientID}, sig, err)
 	if err != nil {

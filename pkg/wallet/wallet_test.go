@@ -334,8 +334,8 @@ func TestSignSolana(t *testing.T) {
 			trade    signer.TradeInfo
 			expected string
 		}{
-			{name: "buy", venue: venue.Jupiter, trade: signer.Swap("NVDAx/USDC", true, "25.5"), expected: `"market":"NVDAx/USDC","notional_usdc":"25.5"`},
-			{name: "sell", venue: venue.World, trade: signer.Swap("WILL-X-YES", false, "40"), expected: `"market":"WILL-X-YES","notional_usdc":"0"`},
+			{name: "buy", venue: venue.Jupiter, trade: signer.Swap("NVDAx/USDC", "25.5"), expected: `"market":"NVDAx/USDC","notional_usdc":"25.5"`},
+			{name: "sell", venue: venue.World, trade: signer.Swap("WILL-X-YES", "0"), expected: `"market":"WILL-X-YES","notional_usdc":"0"`},
 			{name: "phoenix opening order", venue: venue.Phoenix, trade: signer.PerpOrder("SOL", "5", "101", false), expected: `"market":"SOL","leverage":"5","notional_usdc":"101"`},
 			{name: "phoenix closing order", venue: venue.Phoenix, trade: signer.PerpOrder("SOL", "5", "", true), expected: `"market":"SOL","leverage":"5","reduce_only":true`},
 		}

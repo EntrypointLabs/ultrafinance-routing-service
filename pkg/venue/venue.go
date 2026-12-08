@@ -243,6 +243,14 @@ type PlaceOrderRequest struct {
 	ClientID   string      `json:"clientId,omitempty"`
 }
 
+// SwapSpend is the USD a spot or prediction swap spends: a buy's size is the USDC it pays, and a sell spends nothing.
+func SwapSpend(req PlaceOrderRequest) string {
+	if req.Side == Buy {
+		return req.Size
+	}
+	return "0"
+}
+
 // CancelOrderRequest identifies an order to cancel.
 type CancelOrderRequest struct {
 	Account  string `json:"account"`
@@ -300,9 +308,10 @@ type Account interface {
 	Fills(ctx context.Context, account string, limit int) ([]Fill, error)
 }
 
-// Trading is what a venue offers for pricing, placing and cancelling orders.
+// Trading is what a venue offers for pricing, placing and cancelling orders; SpendUSD is the most USD an order can spend, the size a swap buy pays or the full notional an opening perp order moves, and "0" for an order that spends nothing.
 type Trading interface {
 	Quote(ctx context.Context, req PlaceOrderRequest) (Quote, error)
+	SpendUSD(ctx context.Context, req PlaceOrderRequest) (string, error)
 	PlaceOrder(ctx context.Context, req PlaceOrderRequest) (OrderResult, error)
 	CancelOrder(ctx context.Context, req CancelOrderRequest) (OrderResult, error)
 	CancelAll(ctx context.Context, account, symbol string) ([]OrderResult, error)

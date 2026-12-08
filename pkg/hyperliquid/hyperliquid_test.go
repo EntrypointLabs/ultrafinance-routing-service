@@ -575,6 +575,35 @@ func TestOrderValidation(t *testing.T) {
 		require.Empty(t, f.exchange)
 	})
 
+	t.Run("spend is the full position value", func(t *testing.T) {
+		c, f := newRESTClient(t)
+		ctx := context.Background()
+		for _, tc := range []struct {
+			name  string
+			req   venue.PlaceOrderRequest
+			spend string
+		}{
+			{"perp limit buy", orderReq(), "1550.25"},
+			{"perp limit short", orderReq(func(r *venue.PlaceOrderRequest) { r.Side = venue.Sell }), "1550.25"},
+			{"reduce only", orderReq(func(r *venue.PlaceOrderRequest) { r.ReduceOnly = true }), "0"},
+			{"spot buy", orderReq(func(r *venue.PlaceOrderRequest) { r.Symbol, r.Size, r.Price = "PURR/USDC", "100", "0.2" }), "20"},
+			{"spot sell", orderReq(func(r *venue.PlaceOrderRequest) {
+				r.Symbol, r.Side, r.Size, r.Price = "PURR/USDC", venue.Sell, "100", "0.2"
+			}), "0"},
+		} {
+			got, err := c.SpendUSD(ctx, tc.req)
+			require.NoError(t, err, tc.name)
+			require.Equal(t, tc.spend, got, tc.name)
+		}
+		market, err := c.SpendUSD(ctx, orderReq(func(r *venue.PlaceOrderRequest) { r.Type, r.Price = venue.MarketOrder, "" }))
+		require.NoError(t, err)
+		worst, _ := new(big.Rat).SetString(market)
+		require.Equal(t, 1, worst.Cmp(big.NewRat(155025, 100)), "a market buy counts at its worst price after slippage: "+market)
+		_, err = c.SpendUSD(ctx, orderReq(func(r *venue.PlaceOrderRequest) { r.Size = "0.12345" }))
+		require.ErrorIs(t, err, venue.ErrInvalidOrder)
+		require.Empty(t, f.exchange, "pricing an order never sends it")
+	})
+
 	t.Run("size must match lot", func(t *testing.T) {
 		c, f := newRESTClient(t)
 		for _, sz := range []string{"0.12345", "0.00001", "0", "-1"} {

@@ -1110,6 +1110,31 @@ func TestOrderHardening(t *testing.T) {
 		}
 	})
 
+	t.Run("spend is the full notional the signer sees", func(t *testing.T) {
+		c := newTestClient(t,
+			route{method: http.MethodGet, path: "/v1/view/orderbook/SOL", body: bookJSON},
+			route{method: http.MethodGet, path: "/v1/view/exchange/market/SOL", body: marketJSON},
+		)
+		opening := venue.PlaceOrderRequest{Account: f.authority, Symbol: "SOL", Side: venue.Buy, Type: venue.LimitOrder, Size: "2", Price: "150.25", Leverage: "5"}
+		short := opening
+		short.Side, short.Leverage = venue.Sell, "10"
+		for _, tc := range []struct {
+			req   venue.PlaceOrderRequest
+			spend string
+		}{
+			{req: market, spend: "102"},
+			{req: opening, spend: "301"},
+			{req: short, spend: "301"},
+			{req: limit, spend: "0"},
+		} {
+			got, err := c.SpendUSD(context.Background(), tc.req)
+			require.NoError(t, err)
+			assert.Equal(t, tc.spend, got, "leverage never shrinks what an order counts")
+		}
+		_, err := c.SpendUSD(context.Background(), venue.PlaceOrderRequest{Account: f.authority, Symbol: "SOL", Side: "up", Type: venue.MarketOrder, Size: "1"})
+		require.ErrorIs(t, err, venue.ErrInvalidOrder)
+	})
+
 	for name, tc := range map[string]struct {
 		req    venue.PlaceOrderRequest
 		mutate func(*testOrder)

@@ -73,8 +73,7 @@ func answer(status int, body any) func(*gin.Context) {
 	return func(c *gin.Context) { c.JSON(status, body) }
 }
 
-// TestVerify checks an accepted key is decoded and checked, refusals become the caller's 401 or 403, and every other
-// answer is ErrUnavailable.
+// TestVerify checks an accepted key, an agent key with its agent and spend limit included, is decoded and checked, refusals become the caller's 401 or 403, and every other answer is ErrUnavailable.
 func TestVerify(t *testing.T) {
 	ctx := context.Background()
 	c, f := setup(t)
@@ -86,6 +85,12 @@ func TestVerify(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, Key{KeyID: "uf_sk_live_abc", AppID: 12, AppPublicID: "app_x", Kind: "secret", Mode: "live", Scopes: []string{"markets:read"}}, k)
 	require.Equal(t, verifyRequest{Token: liveKey, IP: "203.0.113.7", Origin: "https://app.example"}, f.got.Load())
+
+	limit := "250.50"
+	f.reply.Store(answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "app_id": 12, "app_public_id": "app_x", "kind": "agent", "mode": "live", "scopes": []string{"trading:write"}, "agent_id": "agent-1", "agent_spend_limit_usd_day": limit}))
+	k, err = c.Verify(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, Key{KeyID: "uf_sk_live_abc", AppID: 12, AppPublicID: "app_x", Kind: "agent", Mode: "live", Scopes: []string{"trading:write"}, AgentID: "agent-1", AgentSpendLimitUSDDay: &limit}, k)
 
 	refusals := map[string]struct {
 		reply  func(*gin.Context)
@@ -107,14 +112,15 @@ func TestVerify(t *testing.T) {
 	}
 
 	broken := map[string]func(*gin.Context){
-		"server error":       answer(http.StatusInternalServerError, gin.H{}),
-		"our token refused":  answer(http.StatusUnauthorized, gin.H{"error": "unauthorized"}),
-		"plain forbidden":    answer(http.StatusForbidden, gin.H{"error": gin.H{"code": "forbidden"}}),
-		"other key":          answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_zzz", "app_id": 12, "kind": "secret", "mode": "live"}),
-		"no app":             answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "kind": "secret", "mode": "live"}),
-		"unknown mode":       answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "app_id": 12, "kind": "secret", "mode": "sandbox"}),
-		"unknown kind":       answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "app_id": 12, "kind": "root", "mode": "live"}),
-		"undecodable answer": func(c *gin.Context) { c.String(http.StatusOK, "{") },
+		"server error":        answer(http.StatusInternalServerError, gin.H{}),
+		"our token refused":   answer(http.StatusUnauthorized, gin.H{"error": "unauthorized"}),
+		"plain forbidden":     answer(http.StatusForbidden, gin.H{"error": gin.H{"code": "forbidden"}}),
+		"other key":           answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_zzz", "app_id": 12, "kind": "secret", "mode": "live"}),
+		"no app":              answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "kind": "secret", "mode": "live"}),
+		"unknown mode":        answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "app_id": 12, "kind": "secret", "mode": "sandbox"}),
+		"unknown kind":        answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "app_id": 12, "kind": "root", "mode": "live"}),
+		"undecodable answer":  func(c *gin.Context) { c.String(http.StatusOK, "{") },
+		"agent without agent": answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "app_id": 12, "kind": "agent", "mode": "live"}),
 	}
 	for name, reply := range broken {
 		f.reply.Store(reply)

@@ -32,6 +32,7 @@ import (
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/docs"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/spend"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 )
 
@@ -41,7 +42,7 @@ const maxDecimalLen = 39
 // decimalPattern matches a plain number with up to 20 whole digits and 18 decimal places.
 var decimalPattern = regexp.MustCompile(`^\d{1,20}(\.\d{1,18})?$`)
 
-// Config holds the time limits, page sizes and body size limit for the HTTP API.
+// Config holds the time limits, page sizes and body size limit for the HTTP API, and the store agent daily limits are counted in.
 type Config struct {
 	RequestTimeout time.Duration
 	WriteTimeout   time.Duration
@@ -52,6 +53,7 @@ type Config struct {
 	MaxBodyBytes   int64
 	CandleLookback time.Duration
 	JWKS           http.Handler
+	Spending       *spend.Store
 }
 
 // API serves the HTTP routes and passes each request to the right trading venue.
@@ -811,7 +813,7 @@ func (a *API) quote(c *gin.Context) {
 	})(c)
 }
 
-// placeOrder checks and sends a new order, using the request key as the order ID when none is given.
+// placeOrder checks and sends a new order, using the request key as the order ID when none is given and counting an agent key's order against its agent's daily limit first.
 // @Summary Place an order
 // @Description Sends an order to the venue.
 // @Description
@@ -835,6 +837,8 @@ func (a *API) quote(c *gin.Context) {
 // @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
+// @Description - An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on `jupiter`, `world` or `jupiter_pm` counts its `size`. A `phoenix` or `hyperliquid` order counts its full position value, `size` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.
+// @Description - An order that would pass the limit answers `403` `agent_daily_limit_exceeded`, and the message says how much of the limit is left. A retry with the same `Idempotency-Key` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.
 // @Tags orders
 // @Accept json
 // @Produce json
@@ -847,7 +851,7 @@ func (a *API) quote(c *gin.Context) {
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, or agent_daily_limit_exceeded when the order would pass the agent's daily limit"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
@@ -867,7 +871,13 @@ func (a *API) placeOrder(c *gin.Context) {
 		if req.ClientID == "" {
 			req.ClientID = ClientIDFromKey(c.GetHeader(middleware.IdempotencyKeyHeader))
 		}
-		return vc.PlaceOrder(ctx, req)
+		settle, err := a.reserveSpend(ctx, vc, c, req)
+		if err != nil {
+			return venue.OrderResult{}, err
+		}
+		res, err := vc.PlaceOrder(ctx, req)
+		settle(err)
+		return res, err
 	})(c)
 }
 

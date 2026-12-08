@@ -1890,6 +1890,8 @@ paths:
         - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
         - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
+        - An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on `jupiter`, `world` or `jupiter_pm` counts its `size`. A `phoenix` or `hyperliquid` order counts its full position value, `size` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.
+        - An order that would pass the limit answers `403` `agent_daily_limit_exceeded`, and the message says how much of the limit is left. A retry with the same `Idempotency-Key` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.
       parameters:
       - description: Venue name
         enum:
@@ -1940,7 +1942,8 @@ paths:
         "403":
           description: Caller may not act on this account, the API key lacks trading:write
             (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
-            or origin_not_allowed for a key used from elsewhere
+            or origin_not_allowed for a key used from elsewhere, or agent_daily_limit_exceeded
+            when the order would pass the agent's daily limit
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":

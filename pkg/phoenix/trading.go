@@ -285,6 +285,43 @@ func (c *Client) targetLeverage(requested string) (*json.Number, error) {
 	return n, nil
 }
 
+// planOrder reads the order's market and works out the order the built transaction must match, pricing a market order at its worst fill after slippage and setting that bound on body.
+func (c *Client) planOrder(ctx context.Context, req venue.PlaceOrderRequest, body *placeOrderBody) (MarketConfig, orderExpectation, error) {
+	m, err := c.MarketConfig(ctx, req.Symbol)
+	if err != nil {
+		return MarketConfig{}, orderExpectation{}, err
+	}
+	want, err := c.expectedOrder(req, *body, m)
+	if err != nil {
+		return MarketConfig{}, orderExpectation{}, err
+	}
+	if req.Type == venue.MarketOrder {
+		ticks, err := c.marketPriceBound(ctx, req, m)
+		if err != nil {
+			return MarketConfig{}, orderExpectation{}, err
+		}
+		body.MaxPriceInTicks = &ticks
+		want.priceTicks = ticks
+	}
+	return m, want, nil
+}
+
+// SpendUSD returns the most USDC an opening order can move, its full notional at its limit price or a market order's worst price, whatever the leverage; a reduce-only order spends nothing.
+func (c *Client) SpendUSD(ctx context.Context, req venue.PlaceOrderRequest) (string, error) {
+	if req.ReduceOnly {
+		return "0", nil
+	}
+	body, _, err := c.buildPlaceBody(req)
+	if err != nil {
+		return "", err
+	}
+	m, want, err := c.planOrder(ctx, req, &body)
+	if err != nil {
+		return "", err
+	}
+	return orderNotional(want, m)
+}
+
 // PlaceOrder asks Phoenix to build an order, checks the returned order matches the request, then signs and sends it on Solana.
 func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
 	body, path, err := c.buildPlaceBody(req)
@@ -294,21 +331,9 @@ func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (v
 	if c.sol == nil {
 		return venue.OrderResult{}, fmt.Errorf("%w: phoenix solana client", venue.ErrNotConfigured)
 	}
-	m, err := c.MarketConfig(ctx, req.Symbol)
+	m, want, err := c.planOrder(ctx, req, &body)
 	if err != nil {
 		return venue.OrderResult{}, err
-	}
-	want, err := c.expectedOrder(req, body, m)
-	if err != nil {
-		return venue.OrderResult{}, err
-	}
-	if req.Type == venue.MarketOrder {
-		ticks, err := c.marketPriceBound(ctx, req, m)
-		if err != nil {
-			return venue.OrderResult{}, err
-		}
-		body.MaxPriceInTicks = &ticks
-		want.priceTicks = ticks
 	}
 	body.GreaterTrigger, body.LessTrigger = want.triggerRequests()
 	if req.Type == venue.MarketOrder && (body.GreaterTrigger != nil || body.LessTrigger != nil) {

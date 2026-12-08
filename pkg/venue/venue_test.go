@@ -158,3 +158,9 @@ func TestAPIErrorKinds(t *testing.T) {
 	}
 	require.ErrorIs(t, venue.NewAPIError(venue.Jupiter, 400, "no_route", true), venue.ErrNotFound)
 }
+
+// TestSwapSpend checks a swap buy spends its whole size in USD and a sell spends nothing.
+func TestSwapSpend(t *testing.T) {
+	assert.Equal(t, "25.5", venue.SwapSpend(venue.PlaceOrderRequest{Side: venue.Buy, Size: "25.5"}))
+	assert.Equal(t, "0", venue.SwapSpend(venue.PlaceOrderRequest{Side: venue.Sell, Size: "40"}))
+}

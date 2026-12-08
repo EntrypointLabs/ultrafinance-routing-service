@@ -26,10 +26,10 @@ func TestTradeContext(t *testing.T) {
 	assert.False(t, ok, "a trade is not a collateral move")
 }
 
-// TestSwap checks a buy spends its whole size in USDC and a sell spends none, with no leverage either way.
+// TestSwap checks a swap carries the USDC it spends and no leverage.
 func TestSwap(t *testing.T) {
-	assert.Equal(t, TradeInfo{Market: "NVDAx/USDC", NotionalUSDC: "25.5"}, Swap("NVDAx/USDC", true, "25.5"))
-	assert.Equal(t, TradeInfo{Market: "NVDAx/USDC", NotionalUSDC: "0"}, Swap("NVDAx/USDC", false, "25.5"))
+	assert.Equal(t, TradeInfo{Market: "NVDAx/USDC", NotionalUSDC: "25.5"}, Swap("NVDAx/USDC", "25.5"))
+	assert.Equal(t, TradeInfo{Market: "NVDAx/USDC", NotionalUSDC: "0"}, Swap("NVDAx/USDC", "0"))
 }
 
 // TestPerpOrder checks an opening perp order names its notional and leverage, and a reduce-only one may leave notional empty.

@@ -30,12 +30,9 @@ func TradeFrom(ctx context.Context) (TradeInfo, bool) {
 	return info, ok
 }
 
-// Swap describes a spot or prediction swap on market: a buy spends its whole size in USDC, a sell spends none.
-func Swap(market string, buy bool, size string) TradeInfo {
-	if !buy {
-		return TradeInfo{Market: market, NotionalUSDC: "0"}
-	}
-	return TradeInfo{Market: market, NotionalUSDC: size}
+// Swap describes a spot or prediction swap on market that spends notional USDC.
+func Swap(market, notional string) TradeInfo {
+	return TradeInfo{Market: market, NotionalUSDC: notional}
 }
 
 // PerpOrder describes a perp order on market at leverage moving notional USDC, which only closes a position when
