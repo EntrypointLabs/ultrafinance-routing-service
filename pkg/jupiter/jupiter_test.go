@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -804,7 +805,7 @@ func testUpstreamErrorsAreRedacted(t *testing.T, api string) {
 	assert.NotContains(t, err.Error(), "secret")
 	assert.ErrorIs(t, newAPIError(400, []byte(`{"error":"bad"}`)), venue.ErrInvalidOrder)
 	assert.ErrorIs(t, newAPIError(400, []byte(`{"error":"No routes found"}`)), venue.ErrNotFound)
-	assert.ErrorIs(t, newAPIError(429, nil), venue.ErrUpstream)
+	assert.ErrorIs(t, newAPIError(429, nil), venue.ErrRateLimited)
 }
 
 // testAccountStateReadsBothTokenPrograms checks that USDC and catalog balances are read from both token programs in raw units.
@@ -2274,4 +2275,48 @@ func TestSpendUSD(t *testing.T) {
 	sell, err := c.SpendUSD(context.Background(), venue.PlaceOrderRequest{Side: venue.Sell, Size: "40"})
 	require.NoError(t, err)
 	require.Equal(t, "0", sell)
+}
+
+// TestPriceBookAsksOnlyForNewMints checks a newly asked-about mint is fetched alone while fresh prices are reused, and the next refresh asks for every mint.
+func TestPriceBookAsksOnlyForNewMints(t *testing.T) {
+	var mu sync.Mutex
+	var asked [][]string
+	fetch := func(_ context.Context, mints []string) (map[string]price, error) {
+		mu.Lock()
+		asked = append(asked, mints)
+		mu.Unlock()
+		out := map[string]price{}
+		for _, m := range mints {
+			out[m] = price{USDPrice: venue.Num("1")}
+		}
+		return out, nil
+	}
+	ctx := context.Background()
+	book := newPriceBook(time.Hour, fetch, nil)
+	book.want("a", "b")
+	_, err := book.Get(ctx)
+	require.NoError(t, err)
+	book.want("c")
+	got, err := book.Get(ctx)
+	require.NoError(t, err)
+	assert.Len(t, got, 3)
+	mu.Lock()
+	assert.Equal(t, [][]string{{"a", "b"}, {"c"}}, asked)
+	mu.Unlock()
+
+	stale := newPriceBook(time.Nanosecond, fetch, nil)
+	mu.Lock()
+	asked = nil
+	mu.Unlock()
+	stale.want("a")
+	_, err = stale.Get(ctx)
+	require.NoError(t, err)
+	time.Sleep(time.Millisecond)
+	stale.want("b")
+	got, err = stale.Get(ctx)
+	require.NoError(t, err)
+	assert.Contains(t, got, "a")
+	mu.Lock()
+	assert.Equal(t, []string{"a", "b"}, asked[1], "prices older than the ttl are fetched again, not reused")
+	mu.Unlock()
 }

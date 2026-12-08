@@ -76,6 +76,7 @@ var (
 	ErrNotConfigured = errors.New("venue: not configured")
 	ErrUnconfirmed   = errors.New("venue: submitted, outcome unknown")
 	ErrRejected      = errors.New("venue: rejected by venue")
+	ErrRateLimited   = errors.New("venue: the venue is rate limiting requests, retry shortly")
 )
 
 // Market describes one tradable market, its trading rules, its status and how busy it is. Status is always one of active, reduce_only, closed or resolved, with the venue's own word in extra.venueStatus. Volume24hUSD, LiquidityUSD, OpenInterestUSD and ListedAt are null when the venue does not give them, and extra.usdEstimated is "true" when the dollar figures are estimated from contracts at a mid price rather than given by the venue; Volume24hContracts and OpenInterestContracts are prediction market figures counted in contracts and null elsewhere.

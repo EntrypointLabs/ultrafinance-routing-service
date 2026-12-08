@@ -38,13 +38,15 @@ type price struct {
 // symbolOf returns the market symbol for a token, such as NVDAx/USDC.
 func symbolOf(t Token) string { return t.Symbol + "/" + quoteSymbol }
 
-// priceBook caches Price API prices for the mints that have been asked about. Asking about a new mint starts a new cache covering it, so its first price is fetched before any caller reads it, while prices for known mints are reused and refreshed in the background like any other venue cache.
+// priceBook caches Price API prices for the mints that have been asked about. Asking about a new mint starts a new cache covering it, so its first price is fetched before any caller reads it; that first load asks only for the new mints and reuses prices loaded within the last ttl, so a burst of new symbols does not refetch every known price. Prices are then refreshed in the background like any other venue cache.
 type priceBook struct {
 	ttl     time.Duration
 	fetch   func(ctx context.Context, mints []string) (map[string]price, error)
 	onStale func(error)
 	mu      sync.Mutex
 	wanted  map[string]bool
+	last    map[string]price
+	lastAt  time.Time
 	cur     atomic.Pointer[venue.Cache[map[string]price]]
 }
 
@@ -79,7 +81,40 @@ func (p *priceBook) want(mints ...string) {
 		return
 	}
 	list := slices.Sorted(maps.Keys(p.wanted))
-	p.cur.Store(venue.NewCache(p.ttl, func(ctx context.Context) (map[string]price, error) { return p.fetch(ctx, list) }, p.onStale))
+	var first atomic.Bool
+	first.Store(true)
+	p.cur.Store(venue.NewCache(p.ttl, func(ctx context.Context) (map[string]price, error) { return p.load(ctx, list, first.Swap(false)) }, p.onStale))
+}
+
+// load fetches prices for list; a cache's first load asks only for mints without a price loaded within the last ttl and reuses the rest.
+func (p *priceBook) load(ctx context.Context, list []string, first bool) (map[string]price, error) {
+	p.mu.Lock()
+	known, knownAt := p.last, p.lastAt
+	p.mu.Unlock()
+	reuse := first && known != nil && time.Since(knownAt) < p.ttl
+	ask := list
+	if reuse {
+		ask = slices.DeleteFunc(slices.Clone(list), func(m string) bool { _, ok := known[m]; return ok })
+	}
+	got, err := p.fetch(ctx, ask)
+	if err != nil {
+		return nil, err
+	}
+	if reuse {
+		got = maps.Clone(got)
+		for m, pr := range known {
+			if _, ok := got[m]; !ok {
+				got[m] = pr
+			}
+		}
+	}
+	p.mu.Lock()
+	if !reuse {
+		p.lastAt = time.Now()
+	}
+	p.last = got
+	p.mu.Unlock()
+	return got, nil
 }
 
 // listed finds the catalog token for a market symbol, for reading market data.

@@ -198,7 +198,7 @@ func (h *Hub) poll(ctx context.Context, p *poller, last []byte, failing bool) ([
 		h.log.Error("encoding poll result", zap.Error(err))
 		return last, false, false
 	}
-	msg := ServerMessage{Type: p.key.channel, Venue: string(p.key.venue), Data: raw, TS: time.Now().UnixMilli()}
+	msg := ServerMessage{Type: p.key.channel, Venue: string(p.key.venue), Interval: p.key.interval, Data: raw, TS: time.Now().UnixMilli()}
 	if channels[p.key.channel].account {
 		msg.Account = p.key.target
 	} else {
@@ -260,10 +260,10 @@ func (h *Hub) publish(p *poller, frame []byte) {
 	}
 }
 
-// failed retries an upstream failure, or sends any other error to every subscriber, ends their subscriptions and stops.
+// failed retries an upstream failure or a venue rate limit, or sends any other error to every subscriber, ends their subscriptions and stops.
 func (h *Hub) failed(p *poller, err error, failing bool) bool {
 	he := h.errors.Map(err)
-	if he.Status >= http.StatusInternalServerError && he.Status != http.StatusNotImplemented {
+	if he.Status == http.StatusTooManyRequests || he.Status >= http.StatusInternalServerError && he.Status != http.StatusNotImplemented {
 		if !failing {
 			h.log.Warn("poll failed; retrying", zap.Error(err), zap.String("channel", p.key.channel), zap.String("venue", string(p.key.venue)))
 		}

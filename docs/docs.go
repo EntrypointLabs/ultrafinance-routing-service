@@ -36,7 +36,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -91,7 +91,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -118,7 +118,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Opens a WebSocket for live market and account data.\n\nSign in with an ` + "`" + `Authorization: Bearer` + "`" + ` header on the upgrade. A browser can instead send an ` + "`" + `auth` + "`" + ` message with its key first, within 5 seconds.\n\n| ` + "`" + `op` + "`" + ` | What it does |\n| --- | --- |\n| ` + "`" + `auth` + "`" + ` | Signs in with ` + "`" + `token` + "`" + `. Must be the first message when no header was sent. |\n| ` + "`" + `subscribe` + "`" + ` | Starts a channel. Echo an ` + "`" + `id` + "`" + ` to match the response. |\n| ` + "`" + `unsubscribe` + "`" + ` | Stops a channel. Takes the same fields as ` + "`" + `subscribe` + "`" + `. |\n| ` + "`" + `ping` + "`" + ` | Asks the server to answer ` + "`" + `pong` + "`" + `. |\n\n| Channel | Fields | Needs |\n| --- | --- | --- |\n| ` + "`" + `ticker` + "`" + `, ` + "`" + `orderbook` + "`" + `, ` + "`" + `trades` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `symbol` + "`" + ` | ` + "`" + `markets:read` + "`" + ` |\n| ` + "`" + `candles` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `symbol` + "`" + `, ` + "`" + `interval` + "`" + ` | ` + "`" + `markets:read` + "`" + ` |\n| ` + "`" + `orders` + "`" + `, ` + "`" + `fills` + "`" + `, ` + "`" + `account` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `account` + "`" + ` | ` + "`" + `trading:read` + "`" + ` |\n\n| Server ` + "`" + `type` + "`" + ` | Meaning |\n| --- | --- |\n| ` + "`" + `subscribed` + "`" + `, ` + "`" + `unsubscribed` + "`" + ` | Confirms your ` + "`" + `op` + "`" + `, with its ` + "`" + `id` + "`" + `. |\n| ` + "`" + `error` + "`" + ` | Refuses an ` + "`" + `op` + "`" + `, with ` + "`" + `code` + "`" + ` and ` + "`" + `message` + "`" + `. |\n| ` + "`" + `pong` + "`" + ` | Answers your ` + "`" + `ping` + "`" + `. |\n| A channel name | Data. ` + "`" + `data` + "`" + ` holds the matching REST response and ` + "`" + `ts` + "`" + ` the time in Unix milliseconds. |\n\n- A new subscription gets the latest snapshot at once, then a frame only when the data changes.\n- Account channels need a wallet of one of your customers.\n- Limits: 50 subscriptions per connection and 10 connections per app.\n- The server pings every 20 seconds. It closes a client that cannot keep up, or whose first message is not ` + "`" + `auth` + "`" + ` when it must be, with code ` + "`" + `1008` + "`" + `.",
+                "description": "Opens a WebSocket for live market and account data.\n\nSign in with an ` + "`" + `Authorization: Bearer` + "`" + ` header on the upgrade. A browser can instead send an ` + "`" + `auth` + "`" + ` message with its key first, within 5 seconds.\n\n| ` + "`" + `op` + "`" + ` | What it does |\n| --- | --- |\n| ` + "`" + `auth` + "`" + ` | Signs in with ` + "`" + `token` + "`" + `. Must be the first message when no header was sent. |\n| ` + "`" + `subscribe` + "`" + ` | Starts a channel. Echo an ` + "`" + `id` + "`" + ` to match the response. |\n| ` + "`" + `unsubscribe` + "`" + ` | Stops a channel. Takes the same fields as ` + "`" + `subscribe` + "`" + `. |\n| ` + "`" + `ping` + "`" + ` | Asks the server to answer ` + "`" + `pong` + "`" + `. |\n\n| Channel | Fields | Needs |\n| --- | --- | --- |\n| ` + "`" + `ticker` + "`" + `, ` + "`" + `orderbook` + "`" + `, ` + "`" + `trades` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `symbol` + "`" + ` | ` + "`" + `markets:read` + "`" + ` |\n| ` + "`" + `candles` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `symbol` + "`" + `, ` + "`" + `interval` + "`" + ` | ` + "`" + `markets:read` + "`" + ` |\n| ` + "`" + `orders` + "`" + `, ` + "`" + `fills` + "`" + `, ` + "`" + `account` + "`" + ` | ` + "`" + `venue` + "`" + `, ` + "`" + `account` + "`" + ` | ` + "`" + `trading:read` + "`" + ` |\n\n| Server ` + "`" + `type` + "`" + ` | Meaning |\n| --- | --- |\n| ` + "`" + `subscribed` + "`" + `, ` + "`" + `unsubscribed` + "`" + ` | Confirms your ` + "`" + `op` + "`" + `, with its ` + "`" + `id` + "`" + `. |\n| ` + "`" + `error` + "`" + ` | Refuses an ` + "`" + `op` + "`" + `, with ` + "`" + `code` + "`" + ` and ` + "`" + `message` + "`" + `. |\n| ` + "`" + `pong` + "`" + ` | Answers your ` + "`" + `ping` + "`" + `. |\n| A channel name | Data. ` + "`" + `data` + "`" + ` holds the matching REST response, ` + "`" + `ts` + "`" + ` the time in Unix milliseconds, and ` + "`" + `candles` + "`" + ` frames carry their ` + "`" + `interval` + "`" + `. |\n\n- A new subscription gets the latest snapshot at once, then a frame only when the data changes.\n- Account channels need a wallet of one of your customers.\n- Limits: 50 subscriptions per connection and 10 connections per app.\n- The server pings every 20 seconds. It closes a client that cannot keep up, or whose first message is not ` + "`" + `auth` + "`" + ` when it must be, with code ` + "`" + `1008` + "`" + `.",
                 "tags": [
                     "stream"
                 ],
@@ -255,7 +255,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -478,7 +478,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -592,7 +592,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -747,7 +747,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -865,7 +865,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1183,7 +1183,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1294,7 +1294,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1339,7 +1339,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns a market's price candles over a time window.\n\n| Parameter | Rule |\n| --- | --- |\n| ` + "`" + `interval` + "`" + ` | Required. In the venue's own format, such as ` + "`" + `1m` + "`" + `. |\n| ` + "`" + `from` + "`" + ` | Unix seconds or RFC 3339. Defaults to 24 hours before ` + "`" + `to` + "`" + `. |\n| ` + "`" + `to` + "`" + ` | Unix seconds or RFC 3339. Defaults to now. |\n\n- ` + "`" + `from` + "`" + ` must be before ` + "`" + `to` + "`" + `, or the call answers ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Needs ` + "`" + `markets:read` + "`" + `.",
+                "description": "Returns a market's price candles over a time window.\n\n| Parameter | Rule |\n| --- | --- |\n| ` + "`" + `interval` + "`" + ` | Required. In the venue's own format, such as ` + "`" + `1m` + "`" + `. |\n| ` + "`" + `from` + "`" + ` | Unix seconds or RFC 3339. Defaults to 24 hours before ` + "`" + `to` + "`" + `. |\n| ` + "`" + `to` + "`" + ` | Unix seconds or RFC 3339. Defaults to now. |\n| ` + "`" + `limit` + "`" + ` | Optional. Keeps only the most recent ` + "`" + `limit` + "`" + ` candles, 1 to the page maximum. |\n\n- Candles come oldest first; ` + "`" + `start` + "`" + ` is when each bar opens.\n- ` + "`" + `from` + "`" + ` must be before ` + "`" + `to` + "`" + `, or the call answers ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -1387,6 +1387,12 @@ const docTemplate = `{
                         "description": "Window end as unix seconds or RFC3339; defaults to now",
                         "name": "to",
                         "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Keep only the most recent this many candles",
+                        "name": "limit",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1427,7 +1433,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1545,7 +1551,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1656,7 +1662,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1777,7 +1783,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1924,7 +1930,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -2066,7 +2072,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -2185,7 +2191,7 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "Rate limit exceeded",
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -2341,6 +2347,9 @@ const docTemplate = `{
                     "type": "object"
                 },
                 "id": {
+                    "type": "string"
+                },
+                "interval": {
                     "type": "string"
                 },
                 "message": {

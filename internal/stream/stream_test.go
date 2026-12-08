@@ -65,6 +65,11 @@ func (f *fakeVenue) OpenOrders(_ context.Context, account string) ([]venue.Order
 	return []venue.Order{{Venue: "fake", Symbol: "BTC", OrderID: "o-" + account, Side: venue.Buy, Type: venue.LimitOrder, Size: "1", Status: venue.StatusOpen}}, nil
 }
 
+// Candles returns one bar in the requested interval.
+func (f *fakeVenue) Candles(_ context.Context, req venue.CandleRequest) ([]venue.Candle, error) {
+	return []venue.Candle{{Venue: "fake", Symbol: req.Symbol, Interval: req.Interval, Close: "1", Start: time.Unix(1700000000, 0).UTC()}}, nil
+}
+
 // fakePrincipal is a signed-in caller with a fixed id, scopes and owned accounts.
 type fakePrincipal struct {
 	id       string
@@ -329,6 +334,18 @@ func TestSubscribeUnsubscribe(t *testing.T) {
 			assert.Equal(t, tt.code, m.Code)
 		})
 	}
+}
+
+// TestCandleFramesCarryInterval checks a candles data frame names the interval it was subscribed with.
+func TestCandleFramesCarryInterval(t *testing.T) {
+	hs := newHarness(t, testConfig())
+	ws := hs.dial(t, "market-key")
+	send(t, ws, ClientMessage{Op: opSubscribe, ID: "1", Channel: ChannelCandles, Venue: "fake", Symbol: "BTC", Interval: "1h"})
+	assert.Equal(t, ServerMessage{Type: typeSubscribed, ID: "1"}, next(t, ws))
+	m := next(t, ws)
+	assert.Equal(t, ChannelCandles, m.Type)
+	assert.Equal(t, "BTC", m.Symbol)
+	assert.Equal(t, "1h", m.Interval)
 }
 
 // TestPermanentPollError checks a venue error retrying cannot fix is sent to the subscriber and stops the poller.

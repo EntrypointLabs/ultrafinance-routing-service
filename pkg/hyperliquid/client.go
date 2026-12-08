@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
@@ -30,6 +31,9 @@ type Client struct {
 	mu         sync.RWMutex
 	universe   *universe
 	universeAt time.Time
+	snap       *snapshot
+	snapAt     time.Time
+	snaps      singleflight.Group
 	lastNonce  atomic.Int64
 }
 

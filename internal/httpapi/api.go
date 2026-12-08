@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -178,7 +179,7 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 // @Tags health
 // @Produce json
 // @Success 200 {object} map[string]string "{\"status\":\"ok\"}, or {\"status\":\"degraded\"} while the business Redis is down"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Router /healthz [get]
 func health(degraded func() bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -224,6 +225,9 @@ func (a *API) publicError(c *gin.Context, err error) *httperror.Error {
 		)
 		return httperror.New(he.Status, he.Code, unconfirmedMessage).Wrap(err)
 	case he.Status >= http.StatusInternalServerError:
+		return he
+	case he.Status == http.StatusTooManyRequests:
+		c.Header("Retry-After", venueRetryAfter)
 		return he
 	default:
 		return httperror.New(he.Status, he.Code, plainMessage(err, he.Message)).Wrap(err)
@@ -324,7 +328,7 @@ func (a *API) client(c *gin.Context) (venue.Client, error) {
 // @Success 200 {object} map[string][]string "{\"venues\": [...]}"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 503 {object} httperror.Response "API key check unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/venues [get]
@@ -375,7 +379,7 @@ func (a *API) venues(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -436,7 +440,7 @@ func pageMarkets(ms []venue.Market, cursor string, limit int) ([]venue.Market, s
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -471,7 +475,7 @@ func (a *API) market(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -510,7 +514,7 @@ func (a *API) orderBook(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -540,7 +544,9 @@ func (a *API) trades(c *gin.Context) {
 // @Description | `interval` | Required. In the venue's own format, such as `1m`. |
 // @Description | `from` | Unix seconds or RFC 3339. Defaults to 24 hours before `to`. |
 // @Description | `to` | Unix seconds or RFC 3339. Defaults to now. |
+// @Description | `limit` | Optional. Keeps only the most recent `limit` candles, 1 to the page maximum. |
 // @Description
+// @Description - Candles come oldest first; `start` is when each bar opens.
 // @Description - `from` must be before `to`, or the call answers `400` `bad_request`.
 // @Description - Needs `markets:read`.
 // @Tags markets
@@ -552,12 +558,13 @@ func (a *API) trades(c *gin.Context) {
 // @Param interval query string true "Candle interval, in the venue's own format (for example 1m)"
 // @Param from query string false "Window start as unix seconds or RFC3339; defaults to 24 hours before to"
 // @Param to query string false "Window end as unix seconds or RFC3339; defaults to now"
+// @Param limit query int false "Keep only the most recent this many candles"
 // @Success 200 {array} venue.Candle
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -585,8 +592,25 @@ func (a *API) candles(c *gin.Context) {
 		if !from.Before(to) {
 			return nil, httperror.BadRequest("from must be before to")
 		}
-		return vc.Candles(ctx, venue.CandleRequest{Symbol: sym, Interval: interval, From: from, To: to})
+		limit, err := intQuery(c, "limit", 0, a.cfg.MaxLimit)
+		if err != nil {
+			return nil, err
+		}
+		out, err := vc.Candles(ctx, venue.CandleRequest{Symbol: sym, Interval: interval, From: from, To: to})
+		if err != nil {
+			return nil, err
+		}
+		return latestCandles(out, limit), nil
 	})(c)
+}
+
+// latestCandles sorts candles oldest first and keeps the most recent limit of them, or all of them when limit is 0.
+func latestCandles(out []venue.Candle, limit int) []venue.Candle {
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Start.Before(out[j].Start) })
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
 }
 
 // ticker returns the latest price summary for a market.
@@ -606,7 +630,7 @@ func (a *API) candles(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -640,7 +664,7 @@ func (a *API) ticker(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -674,7 +698,7 @@ func (a *API) accountState(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -710,7 +734,7 @@ func (a *API) openOrders(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -746,7 +770,7 @@ func (a *API) orderHistory(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -796,7 +820,7 @@ func (a *API) fills(c *gin.Context) {
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 422 {object} httperror.Response "Venue rejected the order"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -856,7 +880,7 @@ func (a *API) quote(c *gin.Context) {
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
 // @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -911,7 +935,7 @@ func (a *API) placeOrder(c *gin.Context) {
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
 // @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
@@ -965,7 +989,7 @@ func (a *API) cancelOrder(c *gin.Context) {
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
 // @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
-// @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"

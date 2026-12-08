@@ -34,15 +34,16 @@ type ClientMessage struct {
 
 // ServerMessage is a frame the server sends: subscribed, unsubscribed, error, pong, or data named after its channel.
 type ServerMessage struct {
-	Type    string          `json:"type"`
-	ID      string          `json:"id,omitempty"`
-	Code    string          `json:"code,omitempty"`
-	Message string          `json:"message,omitempty"`
-	Venue   string          `json:"venue,omitempty"`
-	Symbol  string          `json:"symbol,omitempty"`
-	Account string          `json:"account,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty" swaggertype:"object"`
-	TS      int64           `json:"ts,omitempty"`
+	Type     string          `json:"type"`
+	ID       string          `json:"id,omitempty"`
+	Code     string          `json:"code,omitempty"`
+	Message  string          `json:"message,omitempty"`
+	Venue    string          `json:"venue,omitempty"`
+	Symbol   string          `json:"symbol,omitempty"`
+	Account  string          `json:"account,omitempty"`
+	Interval string          `json:"interval,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty" swaggertype:"object"`
+	TS       int64           `json:"ts,omitempty"`
 }
 
 // These are the server frame types that are not data.

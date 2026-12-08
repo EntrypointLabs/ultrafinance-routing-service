@@ -511,7 +511,7 @@ func TestKeyedEndpointNeverLeaksSecret(t *testing.T) {
 	require.NoError(t, err)
 
 	srv.Close()
-	_, err = c.Ticker(context.Background(), "BTC")
+	_, err = c.OrderBook(context.Background(), "BTC", 1)
 	require.ErrorIs(t, err, venue.ErrUpstream)
 	assert.NotContains(t, err.Error(), "SECRET")
 	require.Positive(t, logs.Len())
@@ -991,4 +991,19 @@ func TestMarketMetricsAndStatus(t *testing.T) {
 	assert.Equal(t, "delisted", gone.Extra["venueStatus"])
 	assert.Nil(t, gone.Volume24hUSD)
 	assert.Nil(t, gone.OpenInterestUSD)
+}
+
+// TestTickersShareOneSnapshot checks back-to-back tickers fetch every market's live figures once and still read their own best bid and ask.
+func TestTickersShareOneSnapshot(t *testing.T) {
+	c, f := newRESTClient(t)
+	for _, s := range []string{"ETH", "BTC", "HYPE/USDC"} {
+		tk, err := c.Ticker(context.Background(), s)
+		require.NoError(t, err)
+		assert.NotEmpty(t, tk.Mark)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	assert.Equal(t, 1, f.infoCalls["metaAndAssetCtxs"])
+	assert.Equal(t, 1, f.infoCalls["spotMetaAndAssetCtxs"])
+	assert.Equal(t, 3, f.infoCalls["l2Book"])
 }

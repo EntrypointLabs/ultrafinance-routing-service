@@ -46,15 +46,18 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s: http %d: %s", e.Venue, e.Status, e.Code)
 }
 
-// Unwrap maps the reply to a not found, invalid order or upstream error; a 401 or 403 refuses our access to the venue, not the caller's request, so it is an upstream error.
+// Unwrap maps the reply to a not found, rate limited, invalid order or upstream error; a 401 or 403 refuses our access to the venue, not the caller's request, so it is an upstream error.
 func (e *APIError) Unwrap() error {
 	if e.NotFound || e.Status == http.StatusNotFound {
 		return ErrNotFound
 	}
+	if e.Status == http.StatusTooManyRequests {
+		return ErrRateLimited
+	}
 	if e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden {
 		return ErrUpstream
 	}
-	if e.Status >= 400 && e.Status < 500 && e.Status != http.StatusTooManyRequests {
+	if e.Status >= 400 && e.Status < 500 {
 		return ErrInvalidOrder
 	}
 	return ErrUpstream

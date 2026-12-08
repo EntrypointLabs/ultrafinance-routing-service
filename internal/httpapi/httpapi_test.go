@@ -289,9 +289,13 @@ func (f *fakeClient) OrderBook(_ context.Context, s string, d int) (venue.OrderB
 // Trades returns no trades and the preset error.
 func (f *fakeClient) Trades(context.Context, string, int) ([]venue.Trade, error) { return nil, f.err }
 
-// Candles returns no candles and the preset error.
+// Candles returns three hourly candles newest first, or the preset error.
 func (f *fakeClient) Candles(context.Context, venue.CandleRequest) ([]venue.Candle, error) {
-	return nil, f.err
+	if f.err != nil {
+		return nil, f.err
+	}
+	at := time.Unix(1700000000, 0).UTC()
+	return []venue.Candle{{Start: at.Add(2 * time.Hour)}, {Start: at.Add(time.Hour)}, {Start: at}}, nil
 }
 
 // Ticker returns a ticker for the given symbol.
@@ -469,6 +473,17 @@ func TestReadRoutes(t *testing.T) {
 	resp, _ = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/BTC/candles?interval=1m&from=1700000000&to=1700003600", "", "")
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
+	resp, body = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/BTC/candles?interval=1h&limit=2", "", "")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	var candles []venue.Candle
+	require.NoError(t, json.Unmarshal([]byte(body), &candles))
+	require.Len(t, candles, 2)
+	assert.True(t, candles[0].Start.Before(candles[1].Start))
+	assert.Equal(t, time.Unix(1700000000, 0).Add(2*time.Hour).UTC(), candles[1].Start)
+
+	resp, _ = do(t, srv, http.MethodGet, "/v1/hyperliquid/markets/BTC/candles?interval=1h&limit=0", "", "")
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
 	resp, _ = do(t, srv, http.MethodGet, "/v1/nope/markets", "", "")
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
@@ -495,6 +510,7 @@ func testErrorMapping(t *testing.T) {
 		{name: "venue not configured", err: venue.ErrNotConfigured, status: http.StatusServiceUnavailable, code: httpapi.CodeNotConfigured},
 		{name: "signer not configured", err: fmt.Errorf("x: %w", signer.ErrNotConfigured), status: http.StatusServiceUnavailable, code: httpapi.CodeNotConfigured},
 		{name: "upstream", err: fmt.Errorf("x: %w", venue.ErrUpstream), status: http.StatusBadGateway, code: httpapi.CodeUpstream},
+		{name: "venue rate limit", err: venue.NewAPIError(venue.Jupiter, http.StatusTooManyRequests, "", false), status: http.StatusTooManyRequests, code: middleware.CodeRateLimited},
 		{name: "rejected", err: fmt.Errorf("x: %w", venue.ErrRejected), status: http.StatusUnprocessableEntity, code: httpapi.CodeRejected},
 		{name: "unconfirmed", err: fmt.Errorf("x: %w", venue.ErrUnconfirmed), status: http.StatusAccepted, code: middleware.CodeOutcomeUnknown},
 		{name: "unauthenticated", err: fmt.Errorf("x: %w", auth.ErrUnauthenticated), status: http.StatusUnauthorized, code: httperror.CodeUnauthorized},
@@ -510,6 +526,9 @@ func testErrorMapping(t *testing.T) {
 			assert.Equal(t, tt.code, got.Error.Code)
 			assert.NotEmpty(t, got.Error.Message)
 			assert.Equal(t, resp.Header.Get(middleware.RequestIDHeader), got.RequestID)
+			if tt.status == http.StatusTooManyRequests {
+				assert.Equal(t, "5", resp.Header.Get("Retry-After"))
+			}
 		})
 	}
 }

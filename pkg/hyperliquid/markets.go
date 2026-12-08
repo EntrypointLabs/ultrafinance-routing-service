@@ -9,8 +9,13 @@ import (
 	"strconv"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 )
+
+// snapshotTTL is how long one fetch of every market's live figures is shared before the next caller fetches again.
+const snapshotTTL = time.Second
 
 // spotAssetOffset is added to a spot market's number to get the asset number Hyperliquid uses in orders.
 const spotAssetOffset = 10000
@@ -115,10 +120,10 @@ func decodePair(raw []json.RawMessage, meta, ctxs any) error {
 // loadSnapshot fetches all futures and spot markets with their live figures and refreshes the cached market list.
 func (c *Client) loadSnapshot(ctx context.Context) (snapshot, error) {
 	var perpRaw, spotRaw []json.RawMessage
-	if err := c.info(ctx, map[string]any{"type": "metaAndAssetCtxs"}, &perpRaw); err != nil {
-		return snapshot{}, err
-	}
-	if err := c.info(ctx, map[string]any{"type": "spotMetaAndAssetCtxs"}, &spotRaw); err != nil {
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return c.info(gctx, map[string]any{"type": "metaAndAssetCtxs"}, &perpRaw) })
+	g.Go(func() error { return c.info(gctx, map[string]any{"type": "spotMetaAndAssetCtxs"}, &spotRaw) })
+	if err := g.Wait(); err != nil {
 		return snapshot{}, err
 	}
 	var pm perpMeta
@@ -165,8 +170,24 @@ func (c *Client) loadSnapshot(ctx context.Context) (snapshot, error) {
 	}
 	c.mu.Lock()
 	c.universe, c.universeAt = u, time.Now()
+	c.snap, c.snapAt = &snap, c.universeAt
 	c.mu.Unlock()
 	return snap, nil
+}
+
+// liveSnapshot returns the live market figures, sharing one fetch between callers for up to snapshotTTL.
+func (c *Client) liveSnapshot(ctx context.Context) (snapshot, error) {
+	c.mu.RLock()
+	snap, at := c.snap, c.snapAt
+	c.mu.RUnlock()
+	if snap != nil && time.Since(at) < snapshotTTL {
+		return *snap, nil
+	}
+	v, err, _ := c.snaps.Do("snapshot", func() (any, error) { return c.loadSnapshot(ctx) })
+	if err != nil {
+		return snapshot{}, err
+	}
+	return v.(snapshot), nil
 }
 
 // assets returns the cached market list, reloading it from Hyperliquid when it is missing or too old.
@@ -258,7 +279,7 @@ func toMarket(a asset, snap snapshot) venue.Market {
 
 // Markets lists every Hyperliquid market using fresh data, with each market's volume and open interest.
 func (c *Client) Markets(ctx context.Context) ([]venue.Market, error) {
-	snap, err := c.loadSnapshot(ctx)
+	snap, err := c.liveSnapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +292,7 @@ func (c *Client) Markets(ctx context.Context) ([]venue.Market, error) {
 
 // Market returns the description of one Hyperliquid market with its volume and open interest.
 func (c *Client) Market(ctx context.Context, symbol string) (venue.Market, error) {
-	snap, err := c.loadSnapshot(ctx)
+	snap, err := c.liveSnapshot(ctx)
 	if err != nil {
 		return venue.Market{}, err
 	}
@@ -284,11 +305,19 @@ func (c *Client) Market(ctx context.Context, symbol string) (venue.Market, error
 
 // Ticker returns current prices, volume and best bid and ask for one Hyperliquid market.
 func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error) {
-	snap, err := c.loadSnapshot(ctx)
+	a, err := c.resolve(ctx, symbol)
 	if err != nil {
 		return venue.Ticker{}, err
 	}
-	a, err := c.resolve(ctx, symbol)
+	var book venue.OrderBook
+	var bookErr error
+	fetched := make(chan struct{})
+	go func() {
+		defer close(fetched)
+		book, bookErr = c.OrderBook(ctx, a.Symbol, 1)
+	}()
+	snap, err := c.liveSnapshot(ctx)
+	<-fetched
 	if err != nil {
 		return venue.Ticker{}, err
 	}
@@ -306,7 +335,7 @@ func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error
 			t.Last = *pc.MidPx
 		}
 	}
-	if book, err := c.OrderBook(ctx, a.Symbol, 1); err == nil {
+	if bookErr == nil {
 		if len(book.Bids) > 0 {
 			t.BestBid = book.Bids[0].Price
 		}

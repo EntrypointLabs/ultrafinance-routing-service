@@ -142,7 +142,7 @@ func TestListingFigures(t *testing.T) {
 	assert.Equal(t, 2024, venue.ParseListedAt("2024-05-01T10:00:00Z").Year())
 }
 
-// TestAPIErrorKinds checks a venue's 401 and 403 are upstream errors, its other 4xx invalid orders, 404 not found and 5xx and 429 upstream.
+// TestAPIErrorKinds checks a venue's 401 and 403 are upstream errors, its other 4xx invalid orders, 404 not found, 429 rate limited and 5xx upstream.
 func TestAPIErrorKinds(t *testing.T) {
 	for status, want := range map[int]error{
 		400: venue.ErrInvalidOrder,
@@ -150,7 +150,7 @@ func TestAPIErrorKinds(t *testing.T) {
 		403: venue.ErrUpstream,
 		404: venue.ErrNotFound,
 		422: venue.ErrInvalidOrder,
-		429: venue.ErrUpstream,
+		429: venue.ErrRateLimited,
 		500: venue.ErrUpstream,
 	} {
 		err := venue.NewAPIError(venue.World, status, "", false)

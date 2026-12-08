@@ -82,6 +82,8 @@ definitions:
         type: object
       id:
         type: string
+      interval:
+        type: string
       message:
         type: string
       symbol:
@@ -506,7 +508,8 @@ paths:
               type: string
             type: object
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
       summary: Check service health
@@ -565,7 +568,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -733,7 +737,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -856,7 +861,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -936,7 +942,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1025,7 +1032,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1284,7 +1292,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1365,7 +1374,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1403,7 +1413,9 @@ paths:
         | `interval` | Required. In the venue's own format, such as `1m`. |
         | `from` | Unix seconds or RFC 3339. Defaults to 24 hours before `to`. |
         | `to` | Unix seconds or RFC 3339. Defaults to now. |
+        | `limit` | Optional. Keeps only the most recent `limit` candles, 1 to the page maximum. |
 
+        - Candles come oldest first; `start` is when each bar opens.
         - `from` must be before `to`, or the call answers `400` `bad_request`.
         - Needs `markets:read`.
       parameters:
@@ -1438,6 +1450,10 @@ paths:
         in: query
         name: to
         type: string
+      - description: Keep only the most recent this many candles
+        in: query
+        name: limit
+        type: integer
       produces:
       - application/json
       responses:
@@ -1468,7 +1484,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1554,7 +1571,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1635,7 +1653,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1723,7 +1742,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1838,7 +1858,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -1964,7 +1985,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -2064,7 +2086,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "500":
@@ -2124,7 +2147,8 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "429":
-          description: Rate limit exceeded
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
@@ -2164,7 +2188,7 @@ paths:
         | `subscribed`, `unsubscribed` | Confirms your `op`, with its `id`. |
         | `error` | Refuses an `op`, with `code` and `message`. |
         | `pong` | Answers your `ping`. |
-        | A channel name | Data. `data` holds the matching REST response and `ts` the time in Unix milliseconds. |
+        | A channel name | Data. `data` holds the matching REST response, `ts` the time in Unix milliseconds, and `candles` frames carry their `interval`. |
 
         - A new subscription gets the latest snapshot at once, then a frame only when the data changes.
         - Account channels need a wallet of one of your customers.
