@@ -59,11 +59,12 @@ func (a *API) collateralMove(c *gin.Context, move func(collateralMover, context.
 
 // deposit moves USDC from the account's wallet into its venue trader account.
 // @Summary Deposit collateral
-// @Description Converts USDC from the account's wallet and deposits it into its cross-margin trader account. Requires Idempotency-Key.
+// @Description Converts USDC from the account's wallet and deposits it into its cross-margin trader account. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
 // @Tags accounts
 // @Accept json
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(phoenix)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
@@ -71,10 +72,10 @@ func (a *API) collateralMove(c *gin.Context, move func(collateralMover, context.
 // @Success 200 {object} venue.OrderResult
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Router /v1/{venue}/accounts/{account}/deposit [post]
 func (a *API) deposit(c *gin.Context) {
 	a.collateralMove(c, collateralMover.Deposit)
@@ -82,11 +83,12 @@ func (a *API) deposit(c *gin.Context) {
 
 // withdraw moves free collateral from the venue trader account back to the account's wallet as USDC.
 // @Summary Withdraw free collateral
-// @Description Withdraws free collateral from a healthy cross-margin trader account and converts it to USDC in the wallet. Requires Idempotency-Key.
+// @Description Withdraws free collateral from a healthy cross-margin trader account and converts it to USDC in the wallet. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
 // @Tags accounts
 // @Accept json
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(phoenix)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
@@ -94,11 +96,11 @@ func (a *API) deposit(c *gin.Context) {
 // @Success 200 {object} venue.OrderResult
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 422 {object} httperror.Response "Amount exceeds free collateral or the account is not healthy"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Router /v1/{venue}/accounts/{account}/withdraw [post]
 func (a *API) withdraw(c *gin.Context) {
 	a.collateralMove(c, collateralMover.Withdraw)
@@ -106,19 +108,20 @@ func (a *API) withdraw(c *gin.Context) {
 
 // registerAccount has the venue register and onboard the account's trader account, or reports it as already registered.
 // @Summary Register a trader account
-// @Description Has the venue's onboarder create the account's cross-margin trader account and grant it its trading and collateral capabilities; one that already has them answers status registered. Requires Idempotency-Key.
+// @Description Has the venue's onboarder create the account's cross-margin trader account and grant it its trading and collateral capabilities; one that already has them answers status registered. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(phoenix)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
 // @Success 200 {object} venue.OrderResult
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Router /v1/{venue}/accounts/{account}/register [post]
 func (a *API) registerAccount(c *gin.Context) {
 	handleWrite(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.OrderResult, error) {

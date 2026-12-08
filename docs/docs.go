@@ -49,9 +49,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the names of the configured venues in alphabetical order.",
+                "description": "Returns the names of the configured venues in alphabetical order. API keys need markets:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -73,7 +76,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -81,8 +84,20 @@ const docTemplate = `{
                             }
                         }
                     },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
                     "429": {
                         "description": "Rate limit exceeded",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "API key check unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -93,14 +108,88 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/ws": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Upgrades to a WebSocket that pushes market and account data. Sign in with an Authorization: Bearer header on the upgrade (API key or JWT), or, for browsers, send {\"op\":\"auth\",\"token\":\"uf_pk_...\"} as the first message within STREAM_AUTH_TIMEOUT (default 5s); anything else first closes the socket with 1008.\nClient ops: {\"op\":\"subscribe\",\"id\":\"1\",\"channel\":\"ticker|orderbook|trades|candles|orders|fills|account\",\"venue\":\"hyperliquid\",\"symbol\":\"BTC\",\"account\":\"0x..\",\"interval\":\"1m\"}, {\"op\":\"unsubscribe\", same fields}, {\"op\":\"ping\"}. symbol is for ticker, orderbook, trades and candles; account is for orders, fills and account; interval is for candles only.\nServer frames: {\"type\":\"subscribed\",\"id\":\"1\"}, {\"type\":\"unsubscribed\",\"id\":\"2\"}, {\"type\":\"error\",\"id\":\"1\",\"code\":\"...\",\"message\":\"...\"}, {\"type\":\"pong\"}, and data as {\"type\":\"\u003cchannel\u003e\",\"venue\":\"...\",\"symbol\":\"...\",\"account\":\"...\",\"data\":\u003cthe matching REST reply\u003e,\"ts\":\u003cunix ms\u003e}. A new subscriber gets the latest snapshot at once; after that a frame is sent only when the data changes.\nMarket channels need markets:read; orders, fills and account need trading:read and an account the caller owns. Limits: STREAM_MAX_SUBSCRIPTIONS (default 50) per connection, STREAM_MAX_CONNECTIONS_PER_PRINCIPAL (default 10) per caller, a server ping every STREAM_PING_INTERVAL (default 20s), and a client that cannot keep up is closed with 1008.",
+                "tags": [
+                    "stream"
+                ],
+                "summary": "WebSocket stream",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Bearer API key or JWT; omit it to sign in with the first message",
+                        "name": "Authorization",
+                        "in": "header"
+                    },
+                    {
+                        "description": "Shape of the frames the client sends after the upgrade (not an HTTP body)",
+                        "name": "message",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/stream.ClientMessage"
+                        }
+                    }
+                ],
+                "responses": {
+                    "101": {
+                        "description": "Switching Protocols; the frames the server sends have this shape",
+                        "schema": {
+                            "$ref": "#/definitions/stream.ServerMessage"
+                        }
+                    },
+                    "400": {
+                        "description": "Not a WebSocket upgrade",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Invalid token in the Authorization header",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "403": {
+                        "description": "Key refused for this address or website",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Rate limit exceeded, or too many connections for this caller",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Server is shutting down or at its connection limit",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/{venue}/accounts/{account}": {
             "get": {
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the balances and positions of an account the caller may act on.",
+                "description": "Returns the balances and positions of an account the caller may act on. API keys need trading:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -145,7 +234,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -154,7 +243,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -190,7 +279,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -206,9 +295,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Converts USDC from the account's wallet and deposits it into its cross-margin trader account. Requires Idempotency-Key.",
+                "description": "Converts USDC from the account's wallet and deposits it into its cross-margin trader account. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
                 "consumes": [
                     "application/json"
                 ],
@@ -274,7 +366,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -292,7 +384,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -305,9 +397,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the completed trades for an account the caller may act on.",
+                "description": "Returns the completed trades for an account the caller may act on. API keys need trading:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -362,7 +457,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -371,7 +466,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -407,7 +502,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -423,9 +518,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the orders still waiting to fill for an account the caller may act on.",
+                "description": "Returns the orders still waiting to fill for an account the caller may act on. API keys need trading:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -473,7 +571,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -482,7 +580,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -518,7 +616,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -532,9 +630,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Cancels every open order for an account the caller may act on, optionally for one market only. Requires Idempotency-Key. If some cancels succeed and others fail the reply is 207 with per-leg errors; if none succeed the normal error status is returned.",
+                "description": "Cancels every open order for an account the caller may act on, optionally for one market only. Requires Idempotency-Key. If some cancels succeed and others fail the reply is 207 with per-leg errors; if none succeed the normal error status is returned. API keys need trading:write; test keys are refused (403 test_key_read_only).",
                 "produces": [
                     "application/json"
                 ],
@@ -607,7 +708,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -616,7 +717,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -670,7 +771,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured, or idempotency store full",
+                        "description": "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -683,9 +784,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns past orders for an account the caller may act on.",
+                "description": "Returns past orders for an account the caller may act on. API keys need trading:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -740,7 +844,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -749,7 +853,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -785,7 +889,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -801,9 +905,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Has the venue's onboarder create the account's cross-margin trader account and grant it its trading and collateral capabilities; one that already has them answers status registered. Requires Idempotency-Key.",
+                "description": "Has the venue's onboarder create the account's cross-margin trader account and grant it its trading and collateral capabilities; one that already has them answers status registered. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
                 "produces": [
                     "application/json"
                 ],
@@ -851,7 +958,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -869,7 +976,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -882,9 +989,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Withdraws free collateral from a healthy cross-margin trader account and converts it to USDC in the wallet. Requires Idempotency-Key.",
+                "description": "Withdraws free collateral from a healthy cross-margin trader account and converts it to USDC in the wallet. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
                 "consumes": [
                     "application/json"
                 ],
@@ -950,7 +1060,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -974,7 +1084,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -987,9 +1097,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the venue's markets sorted by symbol, with each market's status (active, reduce_only, closed or resolved; the venue's own word is in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd, openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction markets) and listedAt, each null when the venue does not give it. Any valid user or service token may read it, so a service with only a read scope can sync the catalog. Without limit the whole list is returned; with limit, at most that many markets after cursor are returned and the X-Next-Cursor header holds the cursor of the next page, absent on the last page.",
+                "description": "Returns the venue's markets sorted by symbol, with each market's status (active, reduce_only, closed or resolved; the venue's own word is in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd, openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction markets) and listedAt, each null when the venue does not give it. Any valid user or service token may read it, so a service with only a read scope can sync the catalog. Without limit the whole list is returned; with limit, at most that many markets after cursor are returned and the X-Next-Cursor header holds the cursor of the next page, absent on the last page. API keys need markets:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -1049,12 +1162,18 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
                         }
                     },
                     "404": {
@@ -1088,7 +1207,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1104,9 +1223,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the details and trading rules of one market.",
+                "description": "Returns the details and trading rules of one market. API keys need markets:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -1151,12 +1273,18 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
                         }
                     },
                     "404": {
@@ -1190,7 +1318,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1206,9 +1334,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns price history bars for a market over a time window. from must be before to.",
+                "description": "Returns price history bars for a market over a time window. from must be before to. API keys need markets:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -1275,12 +1406,18 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
                         }
                     },
                     "404": {
@@ -1314,7 +1451,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1330,9 +1467,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the current bids and asks for a market, up to the requested depth.",
+                "description": "Returns the current bids and asks for a market, up to the requested depth. API keys need markets:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -1384,12 +1524,18 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
                         }
                     },
                     "404": {
@@ -1423,7 +1569,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1439,9 +1585,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the latest price summary for a market.",
+                "description": "Returns the latest price summary for a market. API keys need markets:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -1486,12 +1635,18 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
                         }
                     },
                     "404": {
@@ -1525,7 +1680,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1541,9 +1696,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns the most recent trades for a market.",
+                "description": "Returns the most recent trades for a market. API keys need markets:read.",
                 "produces": [
                     "application/json"
                 ],
@@ -1598,12 +1756,18 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
                                 "type": "string"
                             }
+                        }
+                    },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
                         }
                     },
                     "404": {
@@ -1637,7 +1801,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1653,9 +1817,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Validates and submits an order. Requires Idempotency-Key; a replay returns the stored response with Idempotent-Replayed: true. When clientId is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key) in hex. A Solana order sent but not yet confirmed returns 200 with status pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT.",
+                "description": "Validates and submits an order. Requires Idempotency-Key; a replay returns the stored response with Idempotent-Replayed: true. When clientId is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key) in hex. A Solana order sent but not yet confirmed returns 200 with status pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT. API keys need trading:write; test keys are refused (403 test_key_read_only).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1718,7 +1885,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1727,7 +1894,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1781,7 +1948,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured, or idempotency store full",
+                        "description": "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1792,9 +1959,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Cancels one order by orderId or clientId for an account the caller may act on. Requires Idempotency-Key.",
+                "description": "Cancels one order by orderId or clientId for an account the caller may act on. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1857,7 +2027,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1866,7 +2036,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1920,7 +2090,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured, or idempotency store full",
+                        "description": "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1933,9 +2103,12 @@ const docTemplate = `{
                 "security": [
                     {
                         "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
                     }
                 ],
-                "description": "Validates an order and returns its estimated price and cost without placing it. Read-only: no Idempotency-Key. The caller must be allowed to act on the body account. Numeric fields are positive decimal strings matching ^\\d{1,20}(\\.\\d{1,18})?$.",
+                "description": "Validates an order and returns its estimated price and cost without placing it. Read-only: no Idempotency-Key. The caller must be allowed to act on the body account. Numeric fields are positive decimal strings matching ^\\d{1,20}(\\.\\d{1,18})?$. API keys need trading:read.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1985,7 +2158,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1994,7 +2167,7 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Caller may not act on this account",
+                        "description": "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -2036,7 +2209,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Venue or signer not configured",
+                        "description": "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -2107,6 +2280,82 @@ const docTemplate = `{
                     "$ref": "#/definitions/httperror.Body"
                 },
                 "requestId": {
+                    "type": "string"
+                }
+            }
+        },
+        "stream.ClientMessage": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string"
+                },
+                "channel": {
+                    "type": "string",
+                    "enum": [
+                        "ticker",
+                        "orderbook",
+                        "trades",
+                        "candles",
+                        "orders",
+                        "fills",
+                        "account"
+                    ]
+                },
+                "id": {
+                    "type": "string"
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "op": {
+                    "type": "string",
+                    "enum": [
+                        "auth",
+                        "subscribe",
+                        "unsubscribe",
+                        "ping"
+                    ]
+                },
+                "symbol": {
+                    "type": "string"
+                },
+                "token": {
+                    "type": "string"
+                },
+                "venue": {
+                    "type": "string"
+                }
+            }
+        },
+        "stream.ServerMessage": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string"
+                },
+                "code": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": "object"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "symbol": {
+                    "type": "string"
+                },
+                "ts": {
+                    "type": "integer"
+                },
+                "type": {
+                    "type": "string"
+                },
+                "venue": {
                     "type": "string"
                 }
             }
@@ -2670,7 +2919,14 @@ const docTemplate = `{
         }
     },
     "securityDefinitions": {
+        "ApiKeyAuth": {
+            "description": "Business API key, sent as \"Bearer uf_sk_live_...\" (secret), \"Bearer uf_pk_live_...\" (publishable, markets:read only) or a test key. Checked by the vendoring service; refused keys answer 401 invalid_api_key or 403 ip_not_allowed / origin_not_allowed, and 503 auth_unavailable when the check cannot run.",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
+        },
         "BearerAuth": {
+            "description": "Login JWT, sent as \"Bearer \u003cjwt\u003e\".",
             "type": "apiKey",
             "name": "Authorization",
             "in": "header"
@@ -2685,7 +2941,7 @@ var SwaggerInfo = &swag.Spec{
 	BasePath:         "/",
 	Schemes:          []string{},
 	Title:            "UltraFinance Routing Service API",
-	Description:      "Routes market data, account queries and order flow to World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every route except /healthz and /docs needs a Bearer JWT; send it as \"Bearer <token>\" in the Authorization header.",
+	Description:      "Routes market data, account queries and order flow to World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every route except /healthz and /docs needs either a login JWT or a business API key, both sent as \"Bearer <token>\" in the Authorization header. An API key (uf_sk_..., uf_pk_...) needs markets:read for venues and market data, trading:read for account reads and quotes, and trading:write for orders, cancels and collateral moves; test keys (uf_sk_test_...) may read but never write (403 test_key_read_only), and a key acts only on wallets of its own business's customers (403 otherwise). A JWT keeps its own rules: any valid token reads market data and acts on its own wallets.",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

@@ -34,7 +34,8 @@ The running service serves the API reference at `/docs` and the spec at `/docs/o
 | GET | `/docs` | public | API reference (Scalar UI); limited per client IP like `/healthz` |
 | GET | `/docs/openapi.json` | public | generated API spec |
 | GET | `/.well-known/jwks.json` | public | public keys of this service's own service tokens; only when `AUTH_SIGNING_KEY` is set; limited per client IP |
-| GET | `/v1/venues` | token | configured venues |
+| GET | `/v1/venues` | token | configured venues. "token" is a JWT or an API key; see [API keys](#api-keys) for the permission each route needs |
+| GET | `/v1/ws` | token (header, or first frame for API keys) | WebSocket stream of market and account data; see [WebSocket](#websocket) |
 | GET | `/v1/{venue}/markets?limit=&cursor=` | token (any user or service token, read scope is enough) | sorted by symbol; whole list without `limit`, else pages of 1-1000 with `X-Next-Cursor`; see [Market listing](#market-listing) |
 | GET | `/v1/{venue}/markets/{symbol}` | token | |
 | GET | `/v1/{venue}/markets/{symbol}/orderbook?depth=` | token | depth 1-500, default 20 |
@@ -58,9 +59,30 @@ In production the user issuer is the Stytch staff project: `AUTH_USER_ISSUER=sty
 
 Routes marked "token + account" also require the principal to be allowed to act on the account named in the path or in the body's `account` field: a user must carry that wallet in its `wallets` claim (EVM addresses compare case-insensitively), and a service must be listed in `AUTH_TRUSTED_SERVICE_ISSUERS`. Anything else returns `403` before any venue is called. Market data needs a valid token only.
 
+#### API keys
+
+A business's API key works in place of a JWT: `Authorization: Bearer uf_sk_live_...` (secret), `uf_pk_live_...` (publishable) or a test key (`uf_sk_test_...`). Any bearer token kit `apikey.KeyIDOf` recognises is an API key; everything else takes the JWT path above, unchanged. The key is checked with `POST {VENDORING_URL}/internal/v1/api-keys/verify` (body `token`, `ip`, `origin`, `bundle_id`; this service's own token with the `vendoring:read` scope), so expiry, revocation and the app's and key's address and website lists all apply. Answers are cached in process by sha256 of token, client IP, `Origin` and `X-UF-Bundle-Id`: 30 seconds for an accepted key, 5 seconds for a refused one. Then:
+
+| Routes | Permission |
+| --- | --- |
+| `GET /v1/venues`, `GET /v1/{venue}/markets*` | `markets:read` |
+| `GET /v1/{venue}/accounts/*`, `POST /v1/{venue}/quote` | `trading:read` |
+| orders, cancels, `register`, `deposit`, `withdraw` | `trading:write`; test keys are refused with `403 test_key_read_only` |
+
+A publishable key keeps only the read permissions it may hold (`markets:read`). A key acts only on wallets of its own business's customers: the account is checked with `GET {WALLET_URL}/internal/v1/apps/{app_id}/accounts/{account}`, cached 60 seconds for yes and 10 seconds for no; any other account returns `403 forbidden` before the venue is called. The rate limit and `Idempotency-Key` principal of a key is `apikey|<app_id>`, so all keys of one app share one allowance and one key space.
+
+| Status | Code | When |
+| --- | --- | --- |
+| `401` | `invalid_api_key` | unknown, wrong, expired or revoked key, or an app that does not accept it |
+| `403` | `ip_not_allowed`, `origin_not_allowed` | the key or app does not allow this address or website |
+| `403` | `insufficient_scope` | the key lacks the route's permission |
+| `403` | `test_key_read_only` | a test key on a `trading:write` route |
+| `403` | `forbidden` | the account is not one of the business's customers' wallets |
+| `503` | `auth_unavailable` | vendoring or the wallet could not answer, or `VENDORING_URL` / `WALLET_URL` is not set; never let through |
+
 ### Rate limiting
 
-Each principal (token issuer and subject) gets `RATE_LIMIT_RPS` requests per second with bursts up to `RATE_LIMIT_BURST`; `/healthz` and `/docs` are limited per client IP. Over the limit the response is `429` with `Retry-After`. Limits are counted on the business Redis so every replica shares one allowance; while Redis is down they are counted in the `limit_counter` table in routing's own Postgres database instead, `/healthz` answers `{"status":"degraded"}` and an error is logged about once a minute. If Postgres is down too the request gets `503`; a limit is never skipped. The client IP is the TCP peer unless `TRUSTED_PROXIES` lists the proxies whose forwarded-for headers may be trusted.
+Each principal (token issuer and subject, or `apikey|<app_id>` for an API key) gets `RATE_LIMIT_RPS` requests per second with bursts up to `RATE_LIMIT_BURST`; `/healthz` and `/docs` are limited per client IP. Over the limit the response is `429` with `Retry-After`. Limits are counted on the business Redis so every replica shares one allowance; while Redis is down they are counted in the `limit_counter` table in routing's own Postgres database instead, `/healthz` answers `{"status":"degraded"}` and an error is logged about once a minute. If Postgres is down too the request gets `503`; a limit is never skipped. The client IP is the TCP peer unless `TRUSTED_PROXIES` lists the proxies whose forwarded-for headers may be trusted.
 
 Numeric fields (`size`, `price`, `leverage`, `slippage`, `takeProfit`, `stopLoss`) must be plain positive decimals matching `^\d{1,20}(\.\d{1,18})?$`; exponents, signs, fractions and longer values are rejected with `400`.
 
@@ -177,6 +199,41 @@ If some legs of a cancel-all succeed and others fail, the response is `207` with
 
 Read routes and `/quote` are cut off after `REQUEST_TIMEOUT` with `504`. Write routes are exempt: the venue call runs detached from the client connection, so a client disconnect does not cancel an order in flight, and is bounded by `WRITE_TIMEOUT` instead. `HTTP_WRITE_TIMEOUT` must exceed both, and `SHUTDOWN_TIMEOUT` must be at least `REQUEST_TIMEOUT` + `SOLANA_CONFIRM_TIMEOUT` and at least `WRITE_TIMEOUT`, so in-flight writes finish on shutdown. Startup fails if these do not hold, or if any venue config (for example `HYPERLIQUID_API_URL`) fails validation.
 
+## WebSocket
+
+`GET /v1/ws` upgrades to a WebSocket that pushes the same data as the REST reads. Frames are JSON text.
+
+**Sign in** with `Authorization: Bearer <api key or jwt>` on the upgrade (a refused header answers the usual `401`/`403` before upgrading), or, from a browser that cannot set headers, send `{"op":"auth","token":"uf_pk_..."}` as the first frame within `STREAM_AUTH_TIMEOUT` (5s). First-frame sign-in takes API keys only and checks the key's allowed IPs and websites against the upgrade request's address and `Origin`. A wrong token, any other first frame, or no frame in time gets an `error` frame and close code `1008`.
+
+**Client ops**
+
+```json
+{"op":"subscribe","id":"1","channel":"ticker","venue":"hyperliquid","symbol":"BTC"}
+{"op":"subscribe","id":"2","channel":"candles","venue":"hyperliquid","symbol":"BTC","interval":"1m"}
+{"op":"subscribe","id":"3","channel":"orders","venue":"hyperliquid","account":"0x..."}
+{"op":"unsubscribe","id":"4","channel":"ticker","venue":"hyperliquid","symbol":"BTC"}
+{"op":"ping"}
+```
+
+`channel` is `ticker`, `orderbook`, `trades`, `candles` (need `symbol`; candles also `interval`) or `orders`, `fills`, `account` (need `account`). Subscribing twice to the same thing is one subscription; unsubscribing from one that is not open still answers `unsubscribed`.
+
+**Server frames**
+
+```json
+{"type":"subscribed","id":"1"}
+{"type":"unsubscribed","id":"4"}
+{"type":"error","id":"1","code":"insufficient_scope","message":"..."}
+{"type":"pong"}
+{"type":"ticker","venue":"hyperliquid","symbol":"BTC","data":{...},"ts":1765190000000}
+{"type":"orders","venue":"hyperliquid","account":"0x...","data":[...],"ts":1765190000000}
+```
+
+`data` is exactly the JSON of the matching REST reply: `ticker`, `orderbook` (depth `ORDERBOOK_DEFAULT_DEPTH`), `trades` and `fills` (`PAGE_DEFAULT_LIMIT` newest), `candles` (the last `STREAM_CANDLE_LOOKBACK`), `orders` (open orders), `account` (account state). A new subscriber gets the latest snapshot straight away; after that a frame goes out only when the data changes (the snapshot's own `time` is ignored when comparing). An error the venue will keep giving (unknown market, unsupported) arrives as an `error` frame with the subscription's `id` and ends that subscription; upstream outages are retried quietly.
+
+**Permissions** are the REST ones: market channels need `markets:read`; `orders`, `fills` and `account` need `trading:read` and an account of the key's own business's customers (a JWT: its own wallets). Error codes are the REST codes (`unauthorized`, `insufficient_scope`, `forbidden`, `bad_request`, `not_found`, `auth_unavailable`, ...) plus `too_many_subscriptions`, `too_many_connections`, `auth_timeout` and `shutting_down`.
+
+**Limits**: `STREAM_MAX_SUBSCRIPTIONS` (50) per connection; `STREAM_MAX_CONNECTIONS_PER_PRINCIPAL` (10) per caller (`429` on the upgrade, or close `1013` after first-frame sign-in); `STREAM_MAX_CONNECTIONS` per replica (`503`); client frames up to `STREAM_READ_LIMIT_BYTES` (close `1009` past it). The server pings every `STREAM_PING_INTERVAL` (20s) and closes a client that does not answer within `STREAM_WRITE_TIMEOUT`. Each client has a send queue of `STREAM_SEND_BUFFER` frames; a client that lets it fill is closed with `1008` rather than buffered. On shutdown every client gets `1001`. The upgrade is rate limited per client IP like every route.
+
 ## Environment
 
 Every variable has a default except `AUTH_USER_ISSUER` and `AUTH_USER_JWKS_URL`. `.env.example` lists exactly these variables and a test keeps the two in sync.
@@ -272,7 +329,7 @@ Two separate instances, each with its own settings. Business counts rate limits,
 | `AUTH_SERVICE_ISSUERS` | (empty) | comma-separated `name=jwksURL` service issuers |
 | `AUTH_TRUSTED_SERVICE_ISSUERS` | (empty) | comma-separated service issuer names allowed to act on any account |
 | `AUTH_CLOCK_SKEW` | `30s` | tolerated clock skew on token times |
-| `AUTH_SIGNING_KEY` | (empty) | ML-DSA-65 key (base64 32-byte seed or PKCS #8 PEM) for this service's own service tokens; required with `WALLET_URL`. Generate it with `go run github.com/EntrypointLabs/ultrafinance-kit/cmd/authkey ultrafinance-routing-service` |
+| `AUTH_SIGNING_KEY` | (empty) | ML-DSA-65 key (base64 32-byte seed or PKCS #8 PEM) for this service's own service tokens; required with `WALLET_URL` or `VENDORING_URL`. Generate it with `go run github.com/EntrypointLabs/ultrafinance-kit/cmd/authkey ultrafinance-routing-service` |
 | `AUTH_SIGNING_KEY_ID` | (empty) | key id published in the JWKS; set together with `AUTH_SIGNING_KEY` |
 
 ### Wallet
@@ -284,6 +341,16 @@ Two separate instances, each with its own settings. Business counts rate limits,
 | `WALLET_TIMEOUT` | `10s` | per-request timeout; `WALLET_TIMEOUT × (WALLET_RETRIES + 1)` must be under `WRITE_TIMEOUT` |
 | `WALLET_RETRIES` | `2` | resends after a network error or `5xx`, 0 to 5 |
 | `WALLET_RETRY_BACKOFF` | `200ms` | wait before the first resend, doubling each time up to 5s |
+
+### Vendoring
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `VENDORING_URL` | (empty) | vendoring service base URL, which checks API keys; `https`, or `http` on localhost. Empty answers every API key `503`; JWTs still work. Needs `AUTH_SIGNING_KEY`, and vendoring must list this service in its `AUTH_SERVICE_ISSUERS` |
+| `VENDORING_AUDIENCE` | `ultrafinance-vendoring-service` | audience of the tokens sent to vendoring; must match its `AUTH_AUDIENCE` |
+| `VENDORING_TIMEOUT` | `5s` | per-check timeout; a check is never retried, the caller gets `503` |
+
+API keys also need `WALLET_URL` to act on accounts; without it account routes answer an API key `503`.
 
 ### Solana
 
@@ -397,3 +464,25 @@ Two separate instances, each with its own settings. Business counts rate limits,
 | `HYPERLIQUID_MAX_RESPONSE_BYTES` | `33554432` |  |
 | `HYPERLIQUID_DEFAULT_CANDLE_INTERVAL` | `1m` | used when a candle request has no interval |
 | `HYPERLIQUID_CANDLE_LOOKBACK` | `24h` | used when a candle request has no start time |
+
+### Stream
+
+The WebSocket at `/v1/ws`; see [WebSocket](#websocket). Pollers are shared by every connection on a replica.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `STREAM_TICKER_INTERVAL` | `1s` | how often a ticker poller asks the venue |
+| `STREAM_ORDERBOOK_INTERVAL` | `1s` |  |
+| `STREAM_TRADES_INTERVAL` | `2s` |  |
+| `STREAM_CANDLES_INTERVAL` | `2s` |  |
+| `STREAM_ACCOUNT_INTERVAL` | `2s` | orders, fills and account |
+| `STREAM_CANDLE_LOOKBACK` | `1h` | window of each candles snapshot |
+| `STREAM_CALL_TIMEOUT` | `10s` | longest a venue poll, a first-frame key check or an ownership check may take |
+| `STREAM_AUTH_TIMEOUT` | `5s` | time to send the `auth` frame when the upgrade had no `Authorization` header |
+| `STREAM_PING_INTERVAL` | `20s` |  |
+| `STREAM_WRITE_TIMEOUT` | `10s` | per frame and per ping |
+| `STREAM_READ_LIMIT_BYTES` | `4096` | largest client frame |
+| `STREAM_SEND_BUFFER` | `64` | frames queued per client before it counts as too slow |
+| `STREAM_MAX_SUBSCRIPTIONS` | `50` | per connection |
+| `STREAM_MAX_CONNECTIONS_PER_PRINCIPAL` | `10` | per caller (`apikey\|<app_id>` or JWT issuer and subject), per replica |
+| `STREAM_MAX_CONNECTIONS` | `10000` | per replica, signed in or not |

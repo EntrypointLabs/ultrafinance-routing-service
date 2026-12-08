@@ -124,6 +124,35 @@ func TestWalletConfig(t *testing.T) {
 	assert.ErrorContains(t, err, "WALLET_URL")
 }
 
+// TestVendoringConfig checks the vendoring service settings are optional, need the routing service's signing key,
+// default the audience and refuse an unsafe URL, and that no login issuer may be named apikey.
+func TestVendoringConfig(t *testing.T) {
+	setRequired(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Vendoring.URL, "API keys are answered 503 by default")
+
+	t.Setenv("VENDORING_URL", "https://vendoring.internal")
+	_, err = Load()
+	assert.ErrorContains(t, err, "VENDORING_URL needs AUTH_SIGNING_KEY")
+
+	t.Setenv("AUTH_SIGNING_KEY", "c2VlZA==")
+	t.Setenv("AUTH_SIGNING_KEY_ID", "k1")
+	cfg, err = Load()
+	require.NoError(t, err)
+	assert.Equal(t, "ultrafinance-vendoring-service", cfg.Vendoring.Audience)
+	assert.Equal(t, 5*time.Second, cfg.Vendoring.Timeout)
+
+	t.Setenv("VENDORING_URL", "http://vendoring.internal")
+	_, err = Load()
+	assert.ErrorContains(t, err, "VENDORING_URL")
+
+	t.Setenv("VENDORING_URL", "")
+	t.Setenv("AUTH_SERVICE_ISSUERS", "apikey=https://evil.example/jwks")
+	_, err = Load()
+	assert.ErrorContains(t, err, "apikey")
+}
+
 // TestRedisConfig checks the business and data Redis are read separately, that rate limits need the business one
 // unless the in-process limiter is allowed, that the allowance is refused with GIN_MODE release even with Redis set,
 // and that Postgres is always required.
@@ -294,7 +323,7 @@ func envExampleKeys(t *testing.T) []string {
 func TestEnvExampleMatchesConfig(t *testing.T) {
 	var cfg Config
 	var tags []string
-	for _, target := range []any{&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.JupiterPM, &cfg.Wallet} {
+	for _, target := range []any{&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.JupiterPM, &cfg.Wallet, &cfg.Stream} {
 		params, err := env.GetFieldParams(target)
 		require.NoError(t, err)
 		for _, p := range params {

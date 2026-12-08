@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/EntrypointLabs/ultrafinance-kit/apidocs"
+	"github.com/EntrypointLabs/ultrafinance-kit/apikey"
 	"github.com/EntrypointLabs/ultrafinance-kit/auth"
 	"github.com/EntrypointLabs/ultrafinance-kit/counter"
 	"github.com/EntrypointLabs/ultrafinance-kit/httperror"
@@ -29,6 +30,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/docs"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 )
 
@@ -64,18 +66,20 @@ func New(clients map[venue.Name]venue.Client, log *zap.Logger, cfg Config) *API 
 	return &API{clients: clients, log: log, errors: NewErrorMapper(), cfg: cfg}
 }
 
-// Guards holds the login, rate limit and repeat-request checks placed in front of routes, and whether the rate limit
-// has lost the business Redis.
+// Guards holds the login, rate limit and repeat-request checks placed in front of routes, whether the rate limit has
+// lost the business Redis, and the API key checker behind Auth for routes that sign callers in another way.
 type Guards struct {
 	Auth        gin.HandlerFunc
 	RateLimit   gin.HandlerFunc
 	Idempotency gin.HandlerFunc
 	Degraded    func() bool
+	Keys        *keyauth.Authenticator
 }
 
 // GuardConfig holds the settings used to build the route guards; with no rate limit store, limits are counted in this
-// process only, which config allows only for local development.
+// process only, which config allows only for local development, and with no Keys every API key is answered 503.
 type GuardConfig struct {
+	Keys             *keyauth.Authenticator
 	Audience         string
 	RateLimitRPS     float64
 	RateLimitBurst   int
@@ -85,7 +89,7 @@ type GuardConfig struct {
 	Log              *zap.Logger
 }
 
-// NewGuards builds the login, rate limit and repeat-request checks from the given settings.
+// NewGuards builds the login check (API keys through Keys, login tokens through v), rate limit and repeat-request checks.
 func NewGuards(v *auth.Verifier, cfg GuardConfig) Guards {
 	limits := []middleware.RateLimitOption{middleware.WithRateLimitKey(RateLimitKey)}
 	if cfg.RateLimitStore != nil {
@@ -95,7 +99,7 @@ func NewGuards(v *auth.Verifier, cfg GuardConfig) Guards {
 		}))
 	}
 	return Guards{
-		Auth:      auth.RequireAnyJWT(v, cfg.Audience),
+		Auth:      cfg.Keys.Middleware(auth.RequireAnyJWT(v, cfg.Audience)),
 		RateLimit: middleware.RateLimit(cfg.RateLimitRPS, cfg.RateLimitBurst, limits...),
 		Idempotency: middleware.Idempotency(cfg.IdempotencyTTL,
 			middleware.WithIdempotencyStore(cfg.IdempotencyStore),
@@ -103,16 +107,14 @@ func NewGuards(v *auth.Verifier, cfg GuardConfig) Guards {
 			middleware.WithUnknownOutcomeStatuses(http.StatusAccepted),
 		),
 		Degraded: func() bool { return counter.IsDegraded(cfg.RateLimitStore) },
+		Keys:     cfg.Keys,
 	}
 }
 
-// Principal returns who is calling as issuer and subject, or an empty string if nobody is logged in.
+// Principal returns who is calling: apikey|<app_id> for an API key, issuer|subject for a login token, or an empty
+// string if nobody is logged in.
 func Principal(c *gin.Context) string {
-	claims, ok := auth.ClaimsFrom(c)
-	if !ok {
-		return ""
-	}
-	return claims.Issuer + "|" + claims.Subject
+	return keyauth.Principal(c)
 }
 
 // IdempotencyScope keeps each caller's repeat-request keys separate from everyone else's.
@@ -137,20 +139,21 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 	apidocs.Register(r, docsTitle, docs.SwaggerInfo.ReadDoc(), g.RateLimit)
 	v1 := r.Group("/v1", g.Auth, g.RateLimit)
 	reads := v1.Group("", Timeout(a.cfg.RequestTimeout))
-	reads.GET("/venues", a.venues)
-	v := reads.Group("/:venue")
-	v.GET("/markets", a.markets)
-	v.GET("/markets/:symbol", a.market)
-	v.GET("/markets/:symbol/orderbook", a.orderBook)
-	v.GET("/markets/:symbol/trades", a.trades)
-	v.GET("/markets/:symbol/candles", a.candles)
-	v.GET("/markets/:symbol/ticker", a.ticker)
+	reads.GET("/venues", keyauth.RequireScope(apikey.ScopeMarketsRead), a.venues)
+	m := reads.Group("/:venue", keyauth.RequireScope(apikey.ScopeMarketsRead))
+	m.GET("/markets", a.markets)
+	m.GET("/markets/:symbol", a.market)
+	m.GET("/markets/:symbol/orderbook", a.orderBook)
+	m.GET("/markets/:symbol/trades", a.trades)
+	m.GET("/markets/:symbol/candles", a.candles)
+	m.GET("/markets/:symbol/ticker", a.ticker)
+	v := reads.Group("/:venue", keyauth.RequireScope(apikey.ScopeTradingRead))
 	v.GET("/accounts/:account", a.accountState)
 	v.GET("/accounts/:account/orders", a.openOrders)
 	v.GET("/accounts/:account/orders/history", a.orderHistory)
 	v.GET("/accounts/:account/fills", a.fills)
 	v.POST("/quote", a.quote)
-	w := v1.Group("/:venue", g.Idempotency)
+	w := v1.Group("/:venue", keyauth.RequireScope(apikey.ScopeTradingWrite), g.Idempotency)
 	w.POST("/orders", a.placeOrder)
 	w.DELETE("/orders", a.cancelOrder)
 	w.DELETE("/accounts/:account/orders", a.cancelAll)
@@ -242,13 +245,10 @@ func (a *API) partial(c *gin.Context, results []venue.OrderResult, err error) Pa
 	return PartialResponse{Results: results, Errors: legs, RequestID: logger.RequestIDFromContext(c.Request.Context())}
 }
 
-// authorize checks that the caller is allowed to act on the given account.
+// authorize checks that the caller is allowed to act on the given account: a login token by its own wallets, an API
+// key only on wallets of its own business's customers.
 func authorize(c *gin.Context, account string) error {
-	claims, ok := auth.ClaimsFrom(c)
-	if !ok || !claims.CanActOn(account) {
-		return auth.ErrForbidden
-	}
-	return nil
+	return keyauth.Authorize(c, account)
 }
 
 // handlerFunc is a route body that gets the chosen venue and returns a result or an error.
@@ -293,13 +293,16 @@ func (a *API) client(c *gin.Context) (venue.Client, error) {
 
 // venues lists the names of all venues the service can talk to, in alphabetical order.
 // @Summary List venues
-// @Description Returns the names of the configured venues in alphabetical order.
+// @Description Returns the names of the configured venues in alphabetical order. API keys need markets:read.
 // @Tags venues
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Success 200 {object} map[string][]string "{\"venues\": [...]}"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
+// @Failure 503 {object} httperror.Response "API key check unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/venues [get]
 func (a *API) venues(c *gin.Context) {
@@ -313,23 +316,25 @@ func (a *API) venues(c *gin.Context) {
 
 // markets returns the markets listed on the venue, sorted by symbol, all at once or a page at a time.
 // @Summary List markets
-// @Description Returns the venue's markets sorted by symbol, with each market's status (active, reduce_only, closed or resolved; the venue's own word is in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd, openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction markets) and listedAt, each null when the venue does not give it. Any valid user or service token may read it, so a service with only a read scope can sync the catalog. Without limit the whole list is returned; with limit, at most that many markets after cursor are returned and the X-Next-Cursor header holds the cursor of the next page, absent on the last page.
+// @Description Returns the venue's markets sorted by symbol, with each market's status (active, reduce_only, closed or resolved; the venue's own word is in extra.venueStatus) and its popularity figures: volume24hUsd, liquidityUsd, openInterestUsd (perps), volume24hContracts and openInterestContracts (prediction markets) and listedAt, each null when the venue does not give it. Any valid user or service token may read it, so a service with only a read scope can sync the catalog. Without limit the whole list is returned; with limit, at most that many markets after cursor are returned and the X-Next-Cursor header holds the cursor of the next page, absent on the last page. API keys need markets:read.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param limit query int false "Markets per page, 1 to PAGE_MAX_LIMIT (default 1000); omit for the whole list" minimum(1)
 // @Param cursor query string false "X-Next-Cursor from the previous page; omit for the first page"
 // @Success 200 {array} venue.Market
 // @Header 200 {string} X-Next-Cursor "Cursor of the next page; absent on the last page"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/markets [get]
 func (a *API) markets(c *gin.Context) {
@@ -371,21 +376,23 @@ func pageMarkets(ms []venue.Market, cursor string, limit int) ([]venue.Market, s
 
 // market returns the details of one market by its symbol.
 // @Summary Get market
-// @Description Returns the details and trading rules of one market.
+// @Description Returns the details and trading rules of one market. API keys need markets:read.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Success 200 {object} venue.Market
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/markets/{symbol} [get]
 func (a *API) market(c *gin.Context) {
@@ -400,22 +407,24 @@ func (a *API) market(c *gin.Context) {
 
 // orderBook returns the current buy and sell prices for a market, up to the requested depth.
 // @Summary Get order book
-// @Description Returns the current bids and asks for a market, up to the requested depth.
+// @Description Returns the current bids and asks for a market, up to the requested depth. API keys need markets:read.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Param depth query int false "Levels per side, 1 to ORDERBOOK_MAX_DEPTH (default 500); defaults to ORDERBOOK_DEFAULT_DEPTH (default 20)" minimum(1)
 // @Success 200 {object} venue.OrderBook
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/markets/{symbol}/orderbook [get]
 func (a *API) orderBook(c *gin.Context) {
@@ -434,22 +443,24 @@ func (a *API) orderBook(c *gin.Context) {
 
 // trades returns the most recent trades for a market.
 // @Summary List recent trades
-// @Description Returns the most recent trades for a market.
+// @Description Returns the most recent trades for a market. API keys need markets:read.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Param limit query int false "Number of trades, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
 // @Success 200 {array} venue.Trade
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/markets/{symbol}/trades [get]
 func (a *API) trades(c *gin.Context) {
@@ -468,10 +479,11 @@ func (a *API) trades(c *gin.Context) {
 
 // candles returns price history bars for a market over a time window.
 // @Summary List candles
-// @Description Returns price history bars for a market over a time window. from must be before to.
+// @Description Returns price history bars for a market over a time window. from must be before to. API keys need markets:read.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Param interval query string true "Candle interval, in the venue's own format (for example 1m)"
@@ -479,13 +491,14 @@ func (a *API) trades(c *gin.Context) {
 // @Param to query string false "Window end as unix seconds or RFC3339; defaults to now"
 // @Success 200 {array} venue.Candle
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/markets/{symbol}/candles [get]
 func (a *API) candles(c *gin.Context) {
@@ -515,21 +528,23 @@ func (a *API) candles(c *gin.Context) {
 
 // ticker returns the latest price summary for a market.
 // @Summary Get ticker
-// @Description Returns the latest price summary for a market.
+// @Description Returns the latest price summary for a market. API keys need markets:read.
 // @Tags markets
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Success 200 {object} venue.Ticker
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/markets/{symbol}/ticker [get]
 func (a *API) ticker(c *gin.Context) {
@@ -544,22 +559,23 @@ func (a *API) ticker(c *gin.Context) {
 
 // accountState returns the balances and positions of an account the caller may access.
 // @Summary Get account state
-// @Description Returns the balances and positions of an account the caller may act on.
+// @Description Returns the balances and positions of an account the caller may act on. API keys need trading:read.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Success 200 {object} venue.AccountState
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/accounts/{account} [get]
 func (a *API) accountState(c *gin.Context) {
@@ -574,22 +590,23 @@ func (a *API) accountState(c *gin.Context) {
 
 // openOrders returns the orders still waiting to fill for an account.
 // @Summary List open orders
-// @Description Returns the orders still waiting to fill for an account the caller may act on.
+// @Description Returns the orders still waiting to fill for an account the caller may act on. API keys need trading:read.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Success 200 {array} venue.Order
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/accounts/{account}/orders [get]
 func (a *API) openOrders(c *gin.Context) {
@@ -604,23 +621,24 @@ func (a *API) openOrders(c *gin.Context) {
 
 // orderHistory returns past orders for an account.
 // @Summary List order history
-// @Description Returns past orders for an account the caller may act on.
+// @Description Returns past orders for an account the caller may act on. API keys need trading:read.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param limit query int false "Number of orders, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
 // @Success 200 {array} venue.Order
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/accounts/{account}/orders/history [get]
 func (a *API) orderHistory(c *gin.Context) {
@@ -635,23 +653,24 @@ func (a *API) orderHistory(c *gin.Context) {
 
 // fills returns the completed trades for an account.
 // @Summary List fills
-// @Description Returns the completed trades for an account the caller may act on.
+// @Description Returns the completed trades for an account the caller may act on. API keys need trading:read.
 // @Tags accounts
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param limit query int false "Number of fills, 1 to PAGE_MAX_LIMIT (default 1000); defaults to PAGE_DEFAULT_LIMIT (default 100)" minimum(1)
 // @Success 200 {array} venue.Fill
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/accounts/{account}/fills [get]
 func (a *API) fills(c *gin.Context) {
@@ -666,24 +685,25 @@ func (a *API) fills(c *gin.Context) {
 
 // quote checks an order and returns what it would cost without placing it.
 // @Summary Quote an order
-// @Description Validates an order and returns its estimated price and cost without placing it. Read-only: no Idempotency-Key. The caller must be allowed to act on the body account. Numeric fields are positive decimal strings matching ^\d{1,20}(\.\d{1,18})?$.
+// @Description Validates an order and returns its estimated price and cost without placing it. Read-only: no Idempotency-Key. The caller must be allowed to act on the body account. Numeric fields are positive decimal strings matching ^\d{1,20}(\.\d{1,18})?$. API keys need trading:read.
 // @Tags orders
 // @Accept json
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param request body venue.PlaceOrderRequest true "Order to price"
 // @Success 200 {object} venue.Quote
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 422 {object} httperror.Response "Venue rejected the order"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/quote [post]
 func (a *API) quote(c *gin.Context) {
@@ -698,19 +718,20 @@ func (a *API) quote(c *gin.Context) {
 
 // placeOrder checks and sends a new order, using the request key as the order ID when none is given.
 // @Summary Place an order
-// @Description Validates and submits an order. Requires Idempotency-Key; a replay returns the stored response with Idempotent-Replayed: true. When clientId is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key) in hex. A Solana order sent but not yet confirmed returns 200 with status pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT.
+// @Description Validates and submits an order. Requires Idempotency-Key; a replay returns the stored response with Idempotent-Replayed: true. When clientId is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key) in hex. A Solana order sent but not yet confirmed returns 200 with status pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT. API keys need trading:write; test keys are refused (403 test_key_read_only).
 // @Tags orders
 // @Accept json
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
 // @Param request body venue.PlaceOrderRequest true "Order to place"
 // @Success 200 {object} venue.OrderResult
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
@@ -719,7 +740,7 @@ func (a *API) quote(c *gin.Context) {
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)"
 // @Router /v1/{venue}/orders [post]
 func (a *API) placeOrder(c *gin.Context) {
 	handleWrite(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.OrderResult, error) {
@@ -736,19 +757,20 @@ func (a *API) placeOrder(c *gin.Context) {
 
 // cancelOrder cancels one order for an account the caller may access.
 // @Summary Cancel an order
-// @Description Cancels one order by orderId or clientId for an account the caller may act on. Requires Idempotency-Key.
+// @Description Cancels one order by orderId or clientId for an account the caller may act on. Requires Idempotency-Key. API keys need trading:write; test keys are refused (403 test_key_read_only).
 // @Tags orders
 // @Accept json
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
 // @Param request body venue.CancelOrderRequest true "Order to cancel; orderId or clientId is required"
 // @Success 200 {object} venue.OrderResult
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
@@ -757,7 +779,7 @@ func (a *API) placeOrder(c *gin.Context) {
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)"
 // @Router /v1/{venue}/orders [delete]
 func (a *API) cancelOrder(c *gin.Context) {
 	handleWrite(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (venue.OrderResult, error) {
@@ -777,10 +799,11 @@ func (a *API) cancelOrder(c *gin.Context) {
 
 // cancelAll cancels every open order for an account, optionally for one market only.
 // @Summary Cancel all orders
-// @Description Cancels every open order for an account the caller may act on, optionally for one market only. Requires Idempotency-Key. If some cancels succeed and others fail the reply is 207 with per-leg errors; if none succeed the normal error status is returned.
+// @Description Cancels every open order for an account the caller may act on, optionally for one market only. Requires Idempotency-Key. If some cancels succeed and others fail the reply is 207 with per-leg errors; if none succeed the normal error status is returned. API keys need trading:write; test keys are refused (403 test_key_read_only).
 // @Tags orders
 // @Produce json
 // @Security BearerAuth
+// @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Param Idempotency-Key header string true "Replay key, at most 255 bytes, scoped per caller, method and path"
@@ -789,8 +812,8 @@ func (a *API) cancelOrder(c *gin.Context) {
 // @Success 207 {object} PartialResponse "Some cancels failed"
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
@@ -799,7 +822,7 @@ func (a *API) cancelOrder(c *gin.Context) {
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)"
 // @Router /v1/{venue}/accounts/{account}/orders [delete]
 func (a *API) cancelAll(c *gin.Context) {
 	handleWrite(a, func(ctx context.Context, vc venue.Client, c *gin.Context) (any, error) {

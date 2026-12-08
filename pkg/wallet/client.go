@@ -60,11 +60,8 @@ func (c Config) Validate() error {
 		return nil
 	}
 	var errs []error
-	u, err := url.Parse(c.URL)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
-		errs = append(errs, errors.New("WALLET_URL must be a plain https URL"))
-	} else if u.Scheme != "https" && (u.Scheme != "http" || !isLocal(u.Hostname())) {
-		errs = append(errs, errors.New("WALLET_URL must be https, or http on localhost"))
+	if err := venue.CheckServiceURL("WALLET_URL", c.URL); err != nil {
+		errs = append(errs, err)
 	}
 	if c.Audience == "" {
 		errs = append(errs, errors.New("WALLET_AUDIENCE must not be empty"))
@@ -76,11 +73,6 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("WALLET_RETRIES must be between 0 and 5"))
 	}
 	return errors.Join(errs...)
-}
-
-// isLocal reports whether host is this machine.
-func isLocal(host string) bool {
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 // Client names each account's builder fee to the Hyperliquid client, which reads it through signer.BuilderSource.
@@ -105,10 +97,11 @@ func (o customer) valid() error {
 	return nil
 }
 
-// route says which chain a wallet call is for and what a 409 from it means.
+// route says which chain a wallet call is for, what a 409 from it means and, when set, what a 404 means.
 type route struct {
 	chain    string
 	conflict error
+	notFound error
 }
 
 // These are the two chains the wallet service signs for.
@@ -335,6 +328,8 @@ func refusal(r route, status int, header http.Header, data []byte) error {
 		return signer.BuilderFeeMismatchError{Want: &signer.BuilderFee{Address: header.Get(headerBuilderAddress), Fee: fee}, Message: msg}
 	case status == http.StatusUnprocessableEntity, status == http.StatusLocked:
 		return fmt.Errorf("%w: refused by the business's rules: %s", venue.ErrRejected, msg)
+	case status == http.StatusNotFound && r.notFound != nil:
+		return r.notFound
 	case status == http.StatusNotFound:
 		return fmt.Errorf("%w: account is not a customer account with a live %s wallet", venue.ErrRejected, r.chain)
 	case status == http.StatusTooManyRequests:

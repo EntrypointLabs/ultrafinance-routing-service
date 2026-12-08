@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EntrypointLabs/ultrafinance-kit/apikey"
 	"github.com/EntrypointLabs/ultrafinance-kit/auth"
 	"github.com/EntrypointLabs/ultrafinance-kit/httperror"
 	"github.com/EntrypointLabs/ultrafinance-kit/logger"
@@ -33,8 +34,11 @@ import (
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/config"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/httpapi"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/vendoring"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/wallet"
 )
 
 // Test names for the token audience, the user issuer and the trusted and untrusted services.
@@ -132,6 +136,7 @@ func serviceToken(t *testing.T, s *auth.Signer) string {
 
 // serverOpts holds optional settings for a test server.
 type serverOpts struct {
+	keys  *keyauth.Authenticator
 	cfg   httpapi.Config
 	store middleware.IdempotencyStore
 	rates middleware.RateLimitStore
@@ -172,6 +177,7 @@ func newServerWith(t *testing.T, fc *fakeClient, o serverOpts) *testServer {
 	o.cfg.CandleLookback = cmp.Or(o.cfg.CandleLookback, 24*time.Hour)
 	fx := newAuthFixture(t)
 	guards := httpapi.NewGuards(fx.verifier, httpapi.GuardConfig{
+		Keys:             o.keys,
 		Audience:         testAudience,
 		RateLimitRPS:     cmp.Or(o.rps, 1000),
 		RateLimitBurst:   cmp.Or(o.burst, 1000),
@@ -1193,4 +1199,216 @@ func TestMarketListing(t *testing.T) {
 
 	resp, _ = doAs(t, srv, tok, http.MethodGet, "/v1/jupiter/markets?limit=0", "", "")
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+// API key tokens the key tests send: live keys of app 12 with every trading permission, a live key of app 12 with
+// market data only, a test key of app 12, a live key of app 13, and a key the fake vendoring has never issued.
+const (
+	liveKey     = "uf_sk_live_good.secret"
+	secondKey   = "uf_sk_live_two.secret"
+	readOnlyKey = "uf_sk_live_ro.secret"
+	testKey     = "uf_sk_test_t.secret"
+	otherAppKey = "uf_sk_live_other.secret"
+	unknownKey  = "uf_sk_live_nope.secret"
+)
+
+// keyFakes are stand-ins for the vendoring and wallet services that count their calls and can be taken down.
+type keyFakes struct {
+	verifies   atomic.Int32
+	ownerships atomic.Int32
+	down       atomic.Bool
+}
+
+// newKeyFakes starts fake vendoring and wallet services and returns an authenticator using the real clients for them.
+func newKeyFakes(t *testing.T) (*keyFakes, *keyauth.Authenticator) {
+	t.Helper()
+	f := &keyFakes{}
+	all := []string{apikey.ScopeMarketsRead, apikey.ScopeTradingRead, apikey.ScopeTradingWrite}
+	keys := map[string]gin.H{
+		liveKey:     {"key_id": "uf_sk_live_good", "app_id": 12, "kind": "secret", "mode": "live", "scopes": all},
+		secondKey:   {"key_id": "uf_sk_live_two", "app_id": 12, "kind": "secret", "mode": "live", "scopes": all},
+		readOnlyKey: {"key_id": "uf_sk_live_ro", "app_id": 12, "kind": "secret", "mode": "live", "scopes": []string{apikey.ScopeMarketsRead}},
+		testKey:     {"key_id": "uf_sk_test_t", "app_id": 12, "kind": "secret", "mode": "test", "scopes": all},
+		otherAppKey: {"key_id": "uf_sk_live_other", "app_id": 13, "kind": "secret", "mode": "live", "scopes": all},
+	}
+	engine := gin.New()
+	engine.POST("/internal/v1/api-keys/verify", func(c *gin.Context) {
+		f.verifies.Add(1)
+		if f.down.Load() {
+			c.JSON(http.StatusInternalServerError, gin.H{})
+			return
+		}
+		var body struct {
+			Token string `json:"token"`
+		}
+		require.NoError(t, c.ShouldBindJSON(&body))
+		if k, ok := keys[body.Token]; ok {
+			c.JSON(http.StatusOK, k)
+			return
+		}
+		c.JSON(http.StatusUnauthorized, gin.H{"code": keyauth.CodeInvalidAPIKey})
+	})
+	engine.GET("/internal/v1/apps/:app_id/accounts/:address", func(c *gin.Context) {
+		f.ownerships.Add(1)
+		switch {
+		case f.down.Load():
+			c.JSON(http.StatusInternalServerError, gin.H{})
+		case c.Param("app_id") == "12" && c.Param("address") == "acct1":
+			c.JSON(http.StatusOK, gin.H{"customer_id": "c1", "address": "acct1"})
+		default:
+			c.JSON(http.StatusNotFound, gin.H{"code": "account_not_found"})
+		}
+	})
+	srv := httptest.NewServer(engine)
+	t.Cleanup(srv.Close)
+	tokens, err := auth.NewSigner("ultrafinance-routing-service", newSeed(t), "k1")
+	require.NoError(t, err)
+	verifier, err := vendoring.New(vendoring.Config{URL: srv.URL, Audience: "ultrafinance-vendoring-service", Timeout: 5 * time.Second}, tokens, nil)
+	require.NoError(t, err)
+	owners, err := wallet.New(wallet.Config{URL: srv.URL, Audience: "ultrafinance-wallet-service", Timeout: 5 * time.Second, Backoff: time.Millisecond}, tokens, nil)
+	require.NoError(t, err)
+	return f, keyauth.New(verifier, owners, zap.NewNop())
+}
+
+// requireCode checks a reply's status and error code.
+func requireCode(t *testing.T, resp *http.Response, body string, status int, code string) {
+	t.Helper()
+	require.Equal(t, status, resp.StatusCode, body)
+	require.Equal(t, code, decodeError(t, body).Error.Code, body)
+}
+
+// TestAPIKeys checks business API keys sign in through the vendoring service, need the right permission per route,
+// may not write in test mode, act only on their own business's customers, are cached, fail closed while vendoring is
+// down, are counted as apikey|<app_id>, and that login tokens work exactly as before beside them.
+func TestAPIKeys(t *testing.T) {
+	newKeyServer := func(t *testing.T) (*testServer, *fakeClient, *keyFakes) {
+		f, keys := newKeyFakes(t)
+		fc := &fakeClient{name: venue.Phoenix}
+		return newServerWith(t, fc, serverOpts{keys: keys}), fc, f
+	}
+
+	t.Run("valid key", func(t *testing.T) {
+		srv, fc, _ := newKeyServer(t)
+		for _, path := range []string{"/v1/venues", "/v1/phoenix/markets", "/v1/phoenix/markets/BTC/ticker", "/v1/phoenix/accounts/acct1", "/v1/phoenix/accounts/acct1/fills"} {
+			resp, body := doAs(t, srv, liveKey, http.MethodGet, path, "", "")
+			require.Equal(t, http.StatusOK, resp.StatusCode, path+": "+body)
+		}
+		resp, body := doAs(t, srv, liveKey, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.EqualValues(t, 1, fc.placed.Load())
+	})
+
+	t.Run("refused keys", func(t *testing.T) {
+		srv, fc, _ := newKeyServer(t)
+		resp, body := doAs(t, srv, unknownKey, http.MethodGet, "/v1/phoenix/markets", "", "")
+		requireCode(t, resp, body, http.StatusUnauthorized, keyauth.CodeInvalidAPIKey)
+		assert.Equal(t, "Bearer", resp.Header.Get("WWW-Authenticate"))
+
+		resp, body = doAs(t, srv, readOnlyKey, http.MethodGet, "/v1/phoenix/markets", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		resp, body = doAs(t, srv, readOnlyKey, http.MethodGet, "/v1/phoenix/accounts/acct1", "", "")
+		requireCode(t, resp, body, http.StatusForbidden, keyauth.CodeInsufficientScope)
+		resp, body = doAs(t, srv, readOnlyKey, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		requireCode(t, resp, body, http.StatusForbidden, keyauth.CodeInsufficientScope)
+
+		resp, body = doAs(t, srv, testKey, http.MethodGet, "/v1/phoenix/accounts/acct1", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		for _, c := range []call{
+			{"place order", http.MethodPost, "/v1/phoenix/orders", "t1", orderBody},
+			{"cancel all", http.MethodDelete, "/v1/phoenix/accounts/acct1/orders", "t2", ""},
+			{"deposit", http.MethodPost, "/v1/phoenix/accounts/acct1/deposit", "t3", `{"amount":"1"}`},
+		} {
+			resp, body = doAs(t, srv, testKey, c.method, c.path, c.key, c.body)
+			requireCode(t, resp, body, http.StatusForbidden, keyauth.CodeTestKeyReadOnly)
+		}
+		assert.Zero(t, fc.placed.Load())
+		assert.Zero(t, fc.collateral.Load())
+		assert.EqualValues(t, 1, fc.accounts.Load(), "only the test key's read reached the venue")
+	})
+
+	t.Run("foreign account", func(t *testing.T) {
+		srv, fc, _ := newKeyServer(t)
+		for _, c := range accountCalls("acct2") {
+			resp, body := doAs(t, srv, liveKey, c.method, c.path, c.key, c.body)
+			requireCode(t, resp, body, http.StatusForbidden, httperror.CodeForbidden)
+		}
+		resp, body := doAs(t, srv, otherAppKey, http.MethodGet, "/v1/phoenix/accounts/acct1", "", "")
+		requireCode(t, resp, body, http.StatusForbidden, httperror.CodeForbidden)
+		assert.Zero(t, fc.accounts.Load())
+		assert.Zero(t, fc.placed.Load())
+	})
+
+	t.Run("cache hit", func(t *testing.T) {
+		srv, _, f := newKeyServer(t)
+		for range 3 {
+			resp, body := doAs(t, srv, liveKey, http.MethodGet, "/v1/phoenix/accounts/acct1", "", "")
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			resp, body = doAs(t, srv, unknownKey, http.MethodGet, "/v1/venues", "", "")
+			requireCode(t, resp, body, http.StatusUnauthorized, keyauth.CodeInvalidAPIKey)
+			resp, body = doAs(t, srv, liveKey, http.MethodGet, "/v1/phoenix/accounts/acct2", "", "")
+			requireCode(t, resp, body, http.StatusForbidden, httperror.CodeForbidden)
+		}
+		assert.EqualValues(t, 2, f.verifies.Load(), "one check per key, pass or refusal")
+		assert.EqualValues(t, 2, f.ownerships.Load(), "one check per account, pass or refusal")
+
+		f.down.Store(true)
+		resp, body := doAs(t, srv, liveKey, http.MethodGet, "/v1/phoenix/accounts/acct1", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, "a cached pass outlives a short outage: "+body)
+	})
+
+	t.Run("vendoring down fails closed", func(t *testing.T) {
+		srv, fc, f := newKeyServer(t)
+		f.down.Store(true)
+		for _, c := range append(accountCalls("acct1"), call{"markets", http.MethodGet, "/v1/phoenix/markets", "", ""}) {
+			resp, body := doAs(t, srv, liveKey, c.method, c.path, c.key, c.body)
+			requireCode(t, resp, body, http.StatusServiceUnavailable, keyauth.CodeAuthUnavailable)
+		}
+		assert.Zero(t, fc.accounts.Load())
+		assert.Zero(t, fc.placed.Load())
+
+		f.down.Store(false)
+		resp, body := doAs(t, srv, liveKey, http.MethodGet, "/v1/phoenix/markets", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, "an outage is never cached: "+body)
+		f.down.Store(true)
+		resp, body = doAs(t, srv, liveKey, http.MethodGet, "/v1/phoenix/accounts/acct1", "", "")
+		requireCode(t, resp, body, http.StatusServiceUnavailable, keyauth.CodeAuthUnavailable)
+		assert.Zero(t, fc.accounts.Load(), "the wallet being down refuses the account too")
+	})
+
+	t.Run("no vendoring configured", func(t *testing.T) {
+		srv := newServerWith(t, &fakeClient{name: venue.Phoenix}, serverOpts{keys: keyauth.New(nil, nil, nil)})
+		resp, body := doAs(t, srv, liveKey, http.MethodGet, "/v1/venues", "", "")
+		requireCode(t, resp, body, http.StatusServiceUnavailable, keyauth.CodeAuthUnavailable)
+		srv = newServer(t, &fakeClient{name: venue.Phoenix})
+		resp, body = doAs(t, srv, liveKey, http.MethodGet, "/v1/venues", "", "")
+		requireCode(t, resp, body, http.StatusServiceUnavailable, keyauth.CodeAuthUnavailable)
+	})
+
+	t.Run("principal is the app", func(t *testing.T) {
+		srv, fc, _ := newKeyServer(t)
+		resp, body := doAs(t, srv, liveKey, http.MethodPost, "/v1/phoenix/orders", "shared", orderBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		resp, body = doAs(t, srv, secondKey, http.MethodPost, "/v1/phoenix/orders", "shared", orderBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader), "two keys of one app share apikey|12")
+		resp, body = doAs(t, srv, srv.token, http.MethodPost, "/v1/phoenix/orders", "shared", orderBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Empty(t, resp.Header.Get(middleware.IdempotencyReplayedHeader))
+		assert.EqualValues(t, 2, fc.placed.Load())
+	})
+
+	t.Run("jwt still works", func(t *testing.T) {
+		srv, fc, f := newKeyServer(t)
+		for _, c := range accountCalls("acct1") {
+			resp, body := do(t, srv, c.method, c.path, c.key, c.body)
+			require.Equal(t, http.StatusOK, resp.StatusCode, c.name+": "+body)
+		}
+		resp, body := do(t, srv, http.MethodGet, "/v1/phoenix/accounts/acct2", "", "")
+		requireCode(t, resp, body, http.StatusForbidden, httperror.CodeForbidden)
+		resp, _ = doAs(t, srv, "not.a.jwt", http.MethodGet, "/v1/venues", "", "")
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.EqualValues(t, len(accountCalls("acct1")), fc.accounts.Load())
+		assert.Zero(t, f.verifies.Load(), "login tokens never reach vendoring")
+		assert.Zero(t, f.ownerships.Load())
+	})
 }

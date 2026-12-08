@@ -3,7 +3,7 @@
 GOPATH_FIRST := $(shell go env GOPATH | awk -F':' '{print $$1}')
 GOBIN := $(GOPATH_FIRST)/bin
 FILES = $(shell find . -type f -name '*.go')
-SWAG_DIRS = ./cmd/routing,./internal/httpapi,./pkg/venue
+SWAG_DIRS = ./cmd/routing,./internal/httpapi,./internal/stream,./pkg/venue
 
 init:
 	@go install github.com/swaggo/swag/cmd/swag@v1.16.6

@@ -1,11 +1,16 @@
 // Package main runs the routing service: the HTTP API, or with the migrate argument only the database migrations.
 // @title UltraFinance Routing Service API
 // @version 1.0
-// @description Routes market data, account queries and order flow to World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every route except /healthz and /docs needs a Bearer JWT; send it as "Bearer <token>" in the Authorization header.
+// @description Routes market data, account queries and order flow to World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every route except /healthz and /docs needs either a login JWT or a business API key, both sent as "Bearer <token>" in the Authorization header. An API key (uf_sk_..., uf_pk_...) needs markets:read for venues and market data, trading:read for account reads and quotes, and trading:write for orders, cancels and collateral moves; test keys (uf_sk_test_...) may read but never write (403 test_key_read_only), and a key acts only on wallets of its own business's customers (403 otherwise). A JWT keeps its own rules: any valid token reads market data and acts on its own wallets.
 // @BasePath /
 // @securityDefinitions.apikey BearerAuth
 // @in header
 // @name Authorization
+// @description Login JWT, sent as "Bearer <jwt>".
+// @securityDefinitions.apikey ApiKeyAuth
+// @in header
+// @name Authorization
+// @description Business API key, sent as "Bearer uf_sk_live_..." (secret), "Bearer uf_pk_live_..." (publishable, markets:read only) or a test key. Checked by the vendoring service; refused keys answer 401 invalid_api_key or 403 ip_not_allowed / origin_not_allowed, and 503 auth_unavailable when the check cannot run.
 package main
 
 import (
@@ -31,6 +36,8 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/config"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/httpapi"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/idempotency"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/stream"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/migrations"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/hyperliquid"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiter"
@@ -38,6 +45,7 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/phoenix"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/solana"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/vendoring"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/wallet"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/world"
@@ -159,6 +167,9 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	if err := fetcher.FetchOnStartup(ctx); err != nil {
 		return err
 	}
+	if pending := fetcher.Pending(); len(pending) > 0 {
+		log.Warn("service signing keys not reachable yet; they load on first use", zap.Strings("jwks", pending))
+	}
 	upstreams := fetcher.Upstreams()
 	upstreams["solana rpc"] = firstURL(cfg.Server.SolanaRPCURL, cfg.Server.SolanaRPCFallbackURLs)
 	upstreams["hyperliquid"] = firstURL(cfg.Hyperliquid.APIURL, cfg.Hyperliquid.APIFallbackURLs)
@@ -168,6 +179,7 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	upstreams["world markets"] = firstURL(cfg.World.MarketsURL, cfg.World.MarketsFallbackURLs)
 	upstreams["world orders"] = firstURL(cfg.World.OrderURL, cfg.World.OrderFallbackURLs)
 	upstreams["wallet"] = cfg.Wallet.URL
+	upstreams["vendoring"] = cfg.Vendoring.URL
 	go pqtls.Report(ctx, log, upstreams)
 	verifier := auth.NewVerifier(fetcher, auth.WithClockSkew(cfg.Auth.ClockSkew), auth.WithLogger(log))
 
@@ -211,6 +223,10 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	keys, err := keyAuthenticator(cfg, tokens, wallets, log)
+	if err != nil {
+		return err
+	}
 	var trades signer.Hyperliquid = signer.Unconfigured{}
 	var fees signer.SpotFeeSource
 	solanaSigner := func(venue.Name) signer.Solana { return signer.Unconfigured{} }
@@ -247,6 +263,7 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 		JWKS:           jwks(tokens),
 	})
 	guards := httpapi.NewGuards(verifier, httpapi.GuardConfig{
+		Keys:             keys,
 		Audience:         cfg.Auth.Audience,
 		RateLimitRPS:     cfg.Server.RateLimitRPS,
 		RateLimitBurst:   cfg.Server.RateLimitBurst,
@@ -257,6 +274,8 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	})
 	guards.Idempotency = idempotency.Scope(guards.Idempotency, httpapi.Principal)
 	api.Register(engine, guards)
+	hub := stream.New(cfg.Stream, stream.Deps{Clients: clients, Auth: stream.KeyAuth(guards.Auth, guards.Keys), Depth: cfg.Server.DefaultDepth, Limit: cfg.Server.DefaultLimit, Log: log})
+	engine.GET(stream.Path, guards.RateLimit, hub.Handler)
 
 	srv := &http.Server{
 		Addr:              cfg.Server.HTTPAddr,
@@ -285,7 +304,7 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	log.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	return errors.Join(hub.Close(shutdownCtx), srv.Shutdown(shutdownCtx))
 }
 
 // rateLimitStore returns the rate limit store on the business Redis with Postgres answering whenever Redis is down,
@@ -321,6 +340,28 @@ func walletSigner(cfg config.Config) (*auth.Signer, *wallet.Client, error) {
 		return nil, nil, err
 	}
 	return tokens, client, nil
+}
+
+// keyAuthenticator builds the API key checker: keys through the vendoring service when VENDORING_URL is set, and
+// account ownership through the wallet service when WALLET_URL is set; either missing answers those checks 503.
+func keyAuthenticator(cfg config.Config, tokens *auth.Signer, wallets *wallet.Client, log *zap.Logger) (*keyauth.Authenticator, error) {
+	var keys keyauth.KeyVerifier
+	if cfg.Vendoring.URL != "" {
+		client, err := vendoring.New(cfg.Vendoring, tokens, nil)
+		if err != nil {
+			return nil, err
+		}
+		keys = client
+	} else {
+		log.Warn("VENDORING_URL not set: every API key is answered 503; login tokens still work")
+	}
+	var owners keyauth.AccountOwners
+	if wallets != nil {
+		owners = wallets
+	} else {
+		log.Warn("WALLET_URL not set: API keys cannot act on any account (503)")
+	}
+	return keyauth.New(keys, owners, log), nil
 }
 
 // jwks returns the handler that publishes the service token public keys, or nil when this service signs none.

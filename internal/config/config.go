@@ -18,11 +18,14 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap/zapcore"
 
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/stream"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/hyperliquid"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiter"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiterpm"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/phoenix"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/solana"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/vendoring"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/wallet"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/world"
@@ -139,7 +142,8 @@ type Redises struct {
 	Data     Redis `envPrefix:"REDIS_DATA_"`
 }
 
-// Config gathers every settings section the service needs to start, including the wallet service that signs trades.
+// Config gathers every settings section the service needs to start, including the wallet service that signs trades
+// and checks account ownership, the vendoring service that checks API keys, and the WebSocket stream.
 type Config struct {
 	Server      Server
 	Auth        Auth
@@ -151,6 +155,8 @@ type Config struct {
 	Jupiter     jupiter.Config
 	JupiterPM   jupiterpm.Config
 	Wallet      wallet.Config
+	Vendoring   vendoring.Config
+	Stream      stream.Config
 }
 
 // validator is any settings section that can check its own values.
@@ -161,7 +167,7 @@ type validator interface {
 // Load reads all settings from the environment and checks that each section is valid.
 func Load() (Config, error) {
 	var cfg Config
-	if err := load(&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.JupiterPM, &cfg.Wallet); err != nil {
+	if err := load(&cfg.Server, &cfg.Auth, &cfg.Postgres, &cfg.Redis, &cfg.World, &cfg.Phoenix, &cfg.Hyperliquid, &cfg.Jupiter, &cfg.JupiterPM, &cfg.Wallet, &cfg.Vendoring, &cfg.Stream); err != nil {
 		return Config{}, err
 	}
 	if err := cfg.checkBusinessRedis(); err != nil {
@@ -175,6 +181,9 @@ func Load() (Config, error) {
 	}
 	if cfg.Wallet.URL != "" && cfg.Auth.SigningKey == "" {
 		return Config{}, errors.New("config: WALLET_URL needs AUTH_SIGNING_KEY to sign the routing service's tokens")
+	}
+	if cfg.Vendoring.URL != "" && cfg.Auth.SigningKey == "" {
+		return Config{}, errors.New("config: VENDORING_URL needs AUTH_SIGNING_KEY to sign the routing service's tokens")
 	}
 	if cfg.Wallet.URL != "" && cfg.Wallet.Timeout*time.Duration(cfg.Wallet.Retries+1) >= cfg.Server.WriteTimeout {
 		return Config{}, errors.New("config: WALLET_TIMEOUT times (WALLET_RETRIES + 1) must be under WRITE_TIMEOUT")
@@ -293,6 +302,9 @@ func (a Auth) Validate() error {
 	var errs []error
 	if a.Audience == "" {
 		errs = append(errs, errors.New("AUTH_AUDIENCE must not be empty"))
+	}
+	if slices.ContainsFunc(append(slices.Collect(maps.Keys(a.ServiceIssuers)), a.UserIssuer), func(name string) bool { return name+"|" == keyauth.PrincipalPrefix }) {
+		errs = append(errs, errors.New("no issuer may be named apikey: API key callers are counted under that name"))
 	}
 	if a.ClockSkew < 0 {
 		errs = append(errs, errors.New("AUTH_CLOCK_SKEW must not be negative"))

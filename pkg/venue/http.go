@@ -97,6 +97,24 @@ func (h HTTP) Client(name, primary string, fallbacks []string) (string, *http.Cl
 	return eps.Primary, &http.Client{Timeout: h.Timeout, Transport: rt}, nil
 }
 
+// CheckServiceURL checks that the base URL of one of our own services, named by its setting, is a plain https URL, or
+// http on this machine.
+func CheckServiceURL(setting, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
+		return fmt.Errorf("%s must be a plain https URL", setting)
+	}
+	if u.Scheme != "https" && (u.Scheme != "http" || !isLocalHost(u.Hostname())) {
+		return fmt.Errorf("%s must be https, or http on localhost", setting)
+	}
+	return nil
+}
+
+// isLocalHost reports whether host is this machine.
+func isLocalHost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 // RequestURL joins a base address, a path and extra query values into one full address.
 func RequestURL(base, path string, q url.Values) (string, error) {
 	prefix, rawQuery, _ := strings.Cut(base, "?")

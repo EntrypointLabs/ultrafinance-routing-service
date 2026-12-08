@@ -172,6 +172,7 @@ func setup(t *testing.T) (*Client, *fakeWallet, signer.HyperliquidRequest) {
 		c.JSON(http.StatusOK, reply)
 	})
 	internal.POST("/apps/7/customers/0196c0de-0000-7000-8000-000000000001/hyperliquid/sign", f.sign)
+	engine.GET("/internal/v1/apps/:app_id/accounts/:address", auth.RequireServiceJWT(auth.NewVerifier(fetcher), "ultrafinance-wallet-service", ScopeRead), f.ownership)
 	solanaGroup := engine.Group("/internal/v1", auth.RequireServiceJWT(auth.NewVerifier(fetcher), "ultrafinance-wallet-service", ScopeSolanaSign))
 	solanaGroup.GET("/solana/accounts/:address", f.solanaLookup)
 	solanaGroup.POST("/apps/7/customers/0196c0de-0000-7000-8000-000000000001/solana/sign", f.signSolana)
@@ -533,6 +534,49 @@ func TestRetryWaitIsCapped(t *testing.T) {
 	require.Equal(t, maxRetryWait, c.retryWait(1))
 	c.backoff = 200 * time.Millisecond
 	require.Equal(t, 3200*time.Millisecond, c.retryWait(5))
+}
+
+// ownership answers whether an address is app 7's customer wallet, comparing EVM addresses case-insensitively; app
+// 500 answers as a broken wallet does.
+func (f *fakeWallet) ownership(c *gin.Context) {
+	if reply := f.next(nil); reply != nil {
+		reply(c)
+		return
+	}
+	if c.Param("app_id") == "7" && strings.EqualFold(c.Param("address"), f.account) {
+		c.JSON(http.StatusOK, gin.H{"customer_id": "0196c0de-0000-7000-8000-000000000001", "address": f.account})
+		return
+	}
+	c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "account_not_found", "message": "not found"}})
+}
+
+// TestAccountOwned checks the ownership call says yes only for the app's own customer wallet, no on a 404, and
+// errors on every other answer so callers refuse instead of guessing.
+func TestAccountOwned(t *testing.T) {
+	ctx := context.Background()
+	c, f, req := setup(t)
+	owned, err := c.AccountOwned(ctx, 7, strings.ToLower(req.Account))
+	require.NoError(t, err)
+	require.True(t, owned)
+	owned, err = c.AccountOwned(ctx, 8, req.Account)
+	require.NoError(t, err)
+	require.False(t, owned, "another app's customer")
+	owned, err = c.AccountOwned(ctx, 7, "0x0000000000000000000000000000000000000001")
+	require.NoError(t, err)
+	require.False(t, owned)
+	owned, err = c.AccountOwned(ctx, 0, req.Account)
+	require.NoError(t, err)
+	require.False(t, owned, "no app is never asked about")
+
+	f.replies = []func(*gin.Context){refuse(http.StatusInternalServerError, "boom"), refuse(http.StatusInternalServerError, "boom"), refuse(http.StatusInternalServerError, "boom")}
+	_, err = c.AccountOwned(ctx, 7, req.Account)
+	require.ErrorIs(t, err, venue.ErrUpstream)
+	f.replies = []func(*gin.Context){refuse(http.StatusForbidden, "forbidden")}
+	_, err = c.AccountOwned(ctx, 7, req.Account)
+	require.ErrorIs(t, err, signer.ErrNotConfigured)
+	f.replies = []func(*gin.Context){func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{}) }}
+	_, err = c.AccountOwned(ctx, 7, req.Account)
+	require.ErrorIs(t, err, venue.ErrUpstream, "a yes must name the customer")
 }
 
 // mustSigner returns the routing service's token signer with a fresh key, which the fake wallet does not trust.

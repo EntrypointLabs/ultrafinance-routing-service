@@ -40,6 +40,59 @@ definitions:
       requestId:
         type: string
     type: object
+  stream.ClientMessage:
+    properties:
+      account:
+        type: string
+      channel:
+        enum:
+        - ticker
+        - orderbook
+        - trades
+        - candles
+        - orders
+        - fills
+        - account
+        type: string
+      id:
+        type: string
+      interval:
+        type: string
+      op:
+        enum:
+        - auth
+        - subscribe
+        - unsubscribe
+        - ping
+        type: string
+      symbol:
+        type: string
+      token:
+        type: string
+      venue:
+        type: string
+    type: object
+  stream.ServerMessage:
+    properties:
+      account:
+        type: string
+      code:
+        type: string
+      data:
+        type: object
+      id:
+        type: string
+      message:
+        type: string
+      symbol:
+        type: string
+      ts:
+        type: integer
+      type:
+        type: string
+      venue:
+        type: string
+    type: object
   venue.AccountState:
     properties:
       account:
@@ -418,10 +471,16 @@ definitions:
     type: object
 info:
   contact: {}
-  description: Routes market data, account queries and order flow to World, Phoenix,
+  description: 'Routes market data, account queries and order flow to World, Phoenix,
     Hyperliquid, Jupiter and Jupiter prediction markets behind one REST API. Every
-    route except /healthz and /docs needs a Bearer JWT; send it as "Bearer <token>"
-    in the Authorization header.
+    route except /healthz and /docs needs either a login JWT or a business API key,
+    both sent as "Bearer <token>" in the Authorization header. An API key (uf_sk_...,
+    uf_pk_...) needs markets:read for venues and market data, trading:read for account
+    reads and quotes, and trading:write for orders, cancels and collateral moves;
+    test keys (uf_sk_test_...) may read but never write (403 test_key_read_only),
+    and a key acts only on wallets of its own business''s customers (403 otherwise).
+    A JWT keeps its own rules: any valid token reads market data and acts on its own
+    wallets.'
   title: UltraFinance Routing Service API
   version: "1.0"
 paths:
@@ -450,7 +509,7 @@ paths:
   /v1/{venue}/accounts/{account}:
     get:
       description: Returns the balances and positions of an account the caller may
-        act on.
+        act on. API keys need trading:read.
       parameters:
       - description: Venue name
         enum:
@@ -480,13 +539,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, or the API key lacks trading:read
+            (insufficient_scope); also ip_not_allowed or origin_not_allowed for a
+            key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -510,13 +572,15 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Get account state
       tags:
       - accounts
@@ -525,7 +589,8 @@ paths:
       consumes:
       - application/json
       description: Converts USDC from the account's wallet and deposits it into its
-        cross-margin trader account. Requires Idempotency-Key.
+        cross-margin trader account. Requires Idempotency-Key. API keys need trading:write;
+        test keys are refused (403 test_key_read_only).
       parameters:
       - description: Venue name
         enum:
@@ -568,7 +633,9 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "501":
@@ -580,18 +647,20 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Deposit collateral
       tags:
       - accounts
   /v1/{venue}/accounts/{account}/fills:
     get:
       description: Returns the completed trades for an account the caller may act
-        on.
+        on. API keys need trading:read.
       parameters:
       - description: Venue name
         enum:
@@ -629,13 +698,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, or the API key lacks trading:read
+            (insufficient_scope); also ip_not_allowed or origin_not_allowed for a
+            key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -659,13 +731,15 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: List fills
       tags:
       - accounts
@@ -674,7 +748,8 @@ paths:
       description: Cancels every open order for an account the caller may act on,
         optionally for one market only. Requires Idempotency-Key. If some cancels
         succeed and others fail the reply is 207 with per-leg errors; if none succeed
-        the normal error status is returned.
+        the normal error status is returned. API keys need trading:write; test keys
+        are refused (403 test_key_read_only).
       parameters:
       - description: Venue name
         enum:
@@ -725,13 +800,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -768,17 +846,19 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured, or idempotency store full
+          description: Venue or signer not configured, or idempotency store full,
+            or the API key or account check is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Cancel all orders
       tags:
       - orders
     get:
       description: Returns the orders still waiting to fill for an account the caller
-        may act on.
+        may act on. API keys need trading:read.
       parameters:
       - description: Venue name
         enum:
@@ -810,13 +890,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, or the API key lacks trading:read
+            (insufficient_scope); also ip_not_allowed or origin_not_allowed for a
+            key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -840,19 +923,22 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: List open orders
       tags:
       - accounts
   /v1/{venue}/accounts/{account}/orders/history:
     get:
-      description: Returns past orders for an account the caller may act on.
+      description: Returns past orders for an account the caller may act on. API keys
+        need trading:read.
       parameters:
       - description: Venue name
         enum:
@@ -890,13 +976,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, or the API key lacks trading:read
+            (insufficient_scope); also ip_not_allowed or origin_not_allowed for a
+            key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -920,13 +1009,15 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: List order history
       tags:
       - accounts
@@ -934,7 +1025,8 @@ paths:
     post:
       description: Has the venue's onboarder create the account's cross-margin trader
         account and grant it its trading and collateral capabilities; one that already
-        has them answers status registered. Requires Idempotency-Key.
+        has them answers status registered. Requires Idempotency-Key. API keys need
+        trading:write; test keys are refused (403 test_key_read_only).
       parameters:
       - description: Venue name
         enum:
@@ -967,7 +1059,9 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "501":
@@ -979,11 +1073,13 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Register a trader account
       tags:
       - accounts
@@ -992,7 +1088,8 @@ paths:
       consumes:
       - application/json
       description: Withdraws free collateral from a healthy cross-margin trader account
-        and converts it to USDC in the wallet. Requires Idempotency-Key.
+        and converts it to USDC in the wallet. Requires Idempotency-Key. API keys
+        need trading:write; test keys are refused (403 test_key_read_only).
       parameters:
       - description: Venue name
         enum:
@@ -1035,7 +1132,9 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "422":
@@ -1051,11 +1150,13 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Withdraw free collateral
       tags:
       - accounts
@@ -1069,7 +1170,8 @@ paths:
         user or service token may read it, so a service with only a read scope can
         sync the catalog. Without limit the whole list is returned; with limit, at
         most that many markets after cursor are returned and the X-Next-Cursor header
-        holds the cursor of the next page, absent on the last page.'
+        holds the cursor of the next page, absent on the last page. API keys need
+        markets:read.'
       parameters:
       - description: Venue name
         enum:
@@ -1110,11 +1212,17 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
         "404":
           description: Venue, market or order not found
           schema:
@@ -1136,19 +1244,22 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: List markets
       tags:
       - markets
   /v1/{venue}/markets/{symbol}:
     get:
-      description: Returns the details and trading rules of one market.
+      description: Returns the details and trading rules of one market. API keys need
+        markets:read.
       parameters:
       - description: Venue name
         enum:
@@ -1179,11 +1290,17 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
         "404":
           description: Venue, market or order not found
           schema:
@@ -1205,20 +1322,22 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Get market
       tags:
       - markets
   /v1/{venue}/markets/{symbol}/candles:
     get:
       description: Returns price history bars for a market over a time window. from
-        must be before to.
+        must be before to. API keys need markets:read.
       parameters:
       - description: Venue name
         enum:
@@ -1265,11 +1384,17 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
         "404":
           description: Venue, market or order not found
           schema:
@@ -1291,20 +1416,22 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: List candles
       tags:
       - markets
   /v1/{venue}/markets/{symbol}/orderbook:
     get:
       description: Returns the current bids and asks for a market, up to the requested
-        depth.
+        depth. API keys need markets:read.
       parameters:
       - description: Venue name
         enum:
@@ -1341,11 +1468,17 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
         "404":
           description: Venue, market or order not found
           schema:
@@ -1367,19 +1500,21 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Get order book
       tags:
       - markets
   /v1/{venue}/markets/{symbol}/ticker:
     get:
-      description: Returns the latest price summary for a market.
+      description: Returns the latest price summary for a market. API keys need markets:read.
       parameters:
       - description: Venue name
         enum:
@@ -1410,11 +1545,17 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
         "404":
           description: Venue, market or order not found
           schema:
@@ -1436,19 +1577,21 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Get ticker
       tags:
       - markets
   /v1/{venue}/markets/{symbol}/trades:
     get:
-      description: Returns the most recent trades for a market.
+      description: Returns the most recent trades for a market. API keys need markets:read.
       parameters:
       - description: Venue name
         enum:
@@ -1487,11 +1630,17 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
         "404":
           description: Venue, market or order not found
           schema:
@@ -1513,13 +1662,15 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: List recent trades
       tags:
       - markets
@@ -1528,7 +1679,8 @@ paths:
       consumes:
       - application/json
       description: Cancels one order by orderId or clientId for an account the caller
-        may act on. Requires Idempotency-Key.
+        may act on. Requires Idempotency-Key. API keys need trading:write; test keys
+        are refused (403 test_key_read_only).
       parameters:
       - description: Venue name
         enum:
@@ -1570,13 +1722,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -1613,11 +1768,13 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured, or idempotency store full
+          description: Venue or signer not configured, or idempotency store full,
+            or the API key or account check is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Cancel an order
       tags:
       - orders
@@ -1628,7 +1785,8 @@ paths:
         returns the stored response with Idempotent-Replayed: true. When clientId
         is omitted it is derived from the key as 0x plus the first 16 bytes of sha256(key)
         in hex. A Solana order sent but not yet confirmed returns 200 with status
-        pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT.'
+        pending and txId set. Not cut off by REQUEST_TIMEOUT; bounded by WRITE_TIMEOUT.
+        API keys need trading:write; test keys are refused (403 test_key_read_only).'
       parameters:
       - description: Venue name
         enum:
@@ -1670,13 +1828,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -1713,11 +1874,13 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured, or idempotency store full
+          description: Venue or signer not configured, or idempotency store full,
+            or the API key or account check is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Place an order
       tags:
       - orders
@@ -1728,7 +1891,7 @@ paths:
       description: 'Validates an order and returns its estimated price and cost without
         placing it. Read-only: no Idempotency-Key. The caller must be allowed to act
         on the body account. Numeric fields are positive decimal strings matching
-        ^\d{1,20}(\.\d{1,18})?$.'
+        ^\d{1,20}(\.\d{1,18})?$. API keys need trading:read.'
       parameters:
       - description: Venue name
         enum:
@@ -1759,13 +1922,16 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
         "403":
-          description: Caller may not act on this account
+          description: Caller may not act on this account, or the API key lacks trading:read
+            (insufficient_scope); also ip_not_allowed or origin_not_allowed for a
+            key used from elsewhere
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -1793,19 +1959,22 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured
+          description: Venue or signer not configured, or the API key or account check
+            is unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: Quote an order
       tags:
       - orders
   /v1/venues:
     get:
       description: Returns the names of the configured venues in alphabetical order.
+        API keys need markets:read.
       produces:
       - application/json
       responses:
@@ -1818,24 +1987,94 @@ paths:
               type: array
             type: object
         "401":
-          description: 'Missing or invalid token: {"error":"unauthorized"}'
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
           schema:
             additionalProperties:
               type: string
             type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
         "429":
           description: Rate limit exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: API key check unavailable (auth_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":
           description: Request timed out (empty body)
       security:
       - BearerAuth: []
+      - ApiKeyAuth: []
       summary: List venues
       tags:
       - venues
+  /v1/ws:
+    get:
+      description: |-
+        Upgrades to a WebSocket that pushes market and account data. Sign in with an Authorization: Bearer header on the upgrade (API key or JWT), or, for browsers, send {"op":"auth","token":"uf_pk_..."} as the first message within STREAM_AUTH_TIMEOUT (default 5s); anything else first closes the socket with 1008.
+        Client ops: {"op":"subscribe","id":"1","channel":"ticker|orderbook|trades|candles|orders|fills|account","venue":"hyperliquid","symbol":"BTC","account":"0x..","interval":"1m"}, {"op":"unsubscribe", same fields}, {"op":"ping"}. symbol is for ticker, orderbook, trades and candles; account is for orders, fills and account; interval is for candles only.
+        Server frames: {"type":"subscribed","id":"1"}, {"type":"unsubscribed","id":"2"}, {"type":"error","id":"1","code":"...","message":"..."}, {"type":"pong"}, and data as {"type":"<channel>","venue":"...","symbol":"...","account":"...","data":<the matching REST reply>,"ts":<unix ms>}. A new subscriber gets the latest snapshot at once; after that a frame is sent only when the data changes.
+        Market channels need markets:read; orders, fills and account need trading:read and an account the caller owns. Limits: STREAM_MAX_SUBSCRIPTIONS (default 50) per connection, STREAM_MAX_CONNECTIONS_PER_PRINCIPAL (default 10) per caller, a server ping every STREAM_PING_INTERVAL (default 20s), and a client that cannot keep up is closed with 1008.
+      parameters:
+      - description: Bearer API key or JWT; omit it to sign in with the first message
+        in: header
+        name: Authorization
+        type: string
+      - description: Shape of the frames the client sends after the upgrade (not an
+          HTTP body)
+        in: body
+        name: message
+        schema:
+          $ref: '#/definitions/stream.ClientMessage'
+      responses:
+        "101":
+          description: Switching Protocols; the frames the server sends have this
+            shape
+          schema:
+            $ref: '#/definitions/stream.ServerMessage'
+        "400":
+          description: Not a WebSocket upgrade
+          schema:
+            type: string
+        "401":
+          description: Invalid token in the Authorization header
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "403":
+          description: Key refused for this address or website
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded, or too many connections for this caller
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Server is shutting down or at its connection limit
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      summary: WebSocket stream
+      tags:
+      - stream
 securityDefinitions:
+  ApiKeyAuth:
+    description: Business API key, sent as "Bearer uf_sk_live_..." (secret), "Bearer
+      uf_pk_live_..." (publishable, markets:read only) or a test key. Checked by the
+      vendoring service; refused keys answer 401 invalid_api_key or 403 ip_not_allowed
+      / origin_not_allowed, and 503 auth_unavailable when the check cannot run.
+    in: header
+    name: Authorization
+    type: apiKey
   BearerAuth:
+    description: Login JWT, sent as "Bearer <jwt>".
     in: header
     name: Authorization
     type: apiKey
