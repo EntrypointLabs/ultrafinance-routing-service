@@ -1580,6 +1580,7 @@ paths:
         - Each figure is `null` when the venue does not report it.
         - `extra.venueStatus` holds the venue's own status word.
         - `extra.usdEstimated` is `"true"` when USD figures are estimated from contracts at the mid price.
+        - Until a venue's live market list has loaded once after a restart, this answers `503` with code `market_data_unavailable` rather than a partial list.
         - Omit `limit` to get every market. With `limit`, the `X-Next-Cursor` header holds the cursor of the next page. The last page has no such header.
         - Needs `markets:read`.
       parameters:
@@ -1655,8 +1656,9 @@ paths:
           schema:
             $ref: '#/definitions/httperror.Response'
         "503":
-          description: Venue or signer not configured, or the API key or account check
-            is unavailable (auth_unavailable)
+          description: Venue or signer not configured, the API key or account check
+            is unavailable (auth_unavailable), or the venue's market list has not
+            loaded since startup (market_data_unavailable)
           schema:
             $ref: '#/definitions/httperror.Response'
         "504":

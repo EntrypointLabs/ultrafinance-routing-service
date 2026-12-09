@@ -13,12 +13,13 @@ import (
 
 // Error codes returned to callers, the message shown when an order's outcome is unknown, and the seconds a caller waits when a venue rate limits us.
 const (
-	CodeRejected       = venue.CodeRejected
-	CodeUnsupported    = "unsupported"
-	CodeNotConfigured  = "not_configured"
-	CodeUpstream       = "upstream_error"
-	unconfirmedMessage = "order submitted but outcome unknown; reconcile by querying orders before retrying"
-	venueRetryAfter    = "5"
+	CodeRejected              = venue.CodeRejected
+	CodeUnsupported           = "unsupported"
+	CodeNotConfigured         = "not_configured"
+	CodeUpstream              = "upstream_error"
+	CodeMarketDataUnavailable = "market_data_unavailable"
+	unconfirmedMessage        = "order submitted but outcome unknown; reconcile by querying orders before retrying"
+	venueRetryAfter           = "5"
 )
 
 // LegError describes why one part of a multi-order request failed.

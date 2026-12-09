@@ -1,7 +1,7 @@
 // Static fallback catalog of Solana tokens the Jupiter spot venue trades against USDC: majors plus Backed xStocks.
-// It is served at startup until the first live catalog fetch succeeds, and its tokens stay tradable after the live
-// catalog passes JUPITER_CATALOG_MAX_AGE. Mints were checked on xstocks.com, Circle, Solana, Coinbase, Wormhole,
-// Jupiter, Jito, Pyth and Raydium docs, and cross-checked against Jupiter's verified token data on 2026-12-06.
+// Until the first live fetch succeeds it answers single-token lookups but not the market list, and its tokens stay
+// tradable past JUPITER_CATALOG_MAX_AGE. Mints were checked on xstocks.com, Circle, Solana, Coinbase, Wormhole, Jupiter,
+// Jito, Pyth and Raydium docs, and cross-checked against Jupiter's verified token data on 2026-12-06.
 
 package jupiter
 

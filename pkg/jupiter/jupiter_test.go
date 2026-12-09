@@ -2015,12 +2015,11 @@ func manyTokens(n int) []map[string]any {
 	return out
 }
 
-// testStaticFallbackAtStartup checks a live client serves the static fallback, with null figures, before any fetch.
-func testStaticFallbackAtStartup(t *testing.T) {
+// testListWaitsForLiveCatalog checks a live client refuses the market list before its first fetch while single-token reads still use the static fallback, then lists the whole live catalog once it loads.
+func testListWaitsForLiveCatalog(t *testing.T) {
 	e := newCatalogEnv(t)
-	ms, err := e.c.Markets(context.Background())
-	require.NoError(t, err)
-	require.Len(t, ms, len(defaultCatalog))
+	_, err := e.c.Markets(context.Background())
+	require.ErrorIs(t, err, venue.ErrMarketDataUnavailable)
 	m, err := e.c.Market(context.Background(), "WIF/USDC")
 	require.NoError(t, err)
 	assert.Equal(t, venue.MarketActive, m.Status)
@@ -2029,6 +2028,12 @@ func testStaticFallbackAtStartup(t *testing.T) {
 	assert.Nil(t, m.ListedAt)
 	_, err = e.c.token("NVDAx/USDC")
 	assert.NoError(t, err)
+
+	e.f.verified = append(manyTokens(len(defaultCatalog)+10), jupTok(wifMint, "WIF", 6, 1e6, 2, solana.TokenProgram))
+	require.NoError(t, e.c.refreshCatalog(context.Background()))
+	ms, err := e.c.Markets(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, ms, len(defaultCatalog)+11)
 }
 
 // testVerifiedAndXStocksMerge checks the merge: verified crypto plus every xStock Jupiter knows, xStocks as stocks with xStocks' symbol, USDC and tokens with no decimals, price or liquidity left out, fallback symbols kept, Token-2022 mints with the Scaled UI Amount extension flagged and Jupiter's figures mapped.
@@ -2253,9 +2258,9 @@ func testCatalogOverrideStaysFixed(t *testing.T) {
 	assert.True(t, e.c.cat.Load().fetched.IsZero())
 }
 
-// TestLiveCatalog checks the live Jupiter catalog: startup fallback, the verified and xStocks merge, symbol clashes, failed and shrinking refreshes, the maximum age and the config override.
+// TestLiveCatalog checks the live Jupiter catalog: the market list waiting for the first fetch, the verified and xStocks merge, symbol clashes, failed and shrinking refreshes, the maximum age and the config override.
 func TestLiveCatalog(t *testing.T) {
-	t.Run("static fallback at startup", testStaticFallbackAtStartup)
+	t.Run("list waits for live catalog", testListWaitsForLiveCatalog)
 	t.Run("verified and xstocks merge", testVerifiedAndXStocksMerge)
 	t.Run("missing figures are null", testMissingFiguresAreNull)
 	t.Run("symbol collision", testSymbolCollision)

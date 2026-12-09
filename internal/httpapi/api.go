@@ -386,6 +386,7 @@ type VenuesResponse struct {
 // @Description - Each figure is `null` when the venue does not report it.
 // @Description - `extra.venueStatus` holds the venue's own status word.
 // @Description - `extra.usdEstimated` is `"true"` when USD figures are estimated from contracts at the mid price.
+// @Description - Until a venue's live market list has loaded once after a restart, this answers `503` with code `market_data_unavailable` rather than a partial list.
 // @Description - Omit `limit` to get every market. With `limit`, the `X-Next-Cursor` header holds the cursor of the next page. The last page has no such header.
 // @Description - Needs `markets:read`.
 // @Tags markets
@@ -405,7 +406,7 @@ type VenuesResponse struct {
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
 // @Failure 502 {object} httperror.Response "Upstream failure; nothing was submitted"
-// @Failure 503 {object} httperror.Response "Venue or signer not configured, or the API key or account check is unavailable (auth_unavailable)"
+// @Failure 503 {object} httperror.Response "Venue or signer not configured, the API key or account check is unavailable (auth_unavailable), or the venue's market list has not loaded since startup (market_data_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/{venue}/markets [get]
 func (a *API) markets(c *gin.Context) {
@@ -415,6 +416,9 @@ func (a *API) markets(c *gin.Context) {
 			return nil, err
 		}
 		ms, err := vc.Markets(ctx)
+		if errors.Is(err, venue.ErrMarketDataUnavailable) {
+			return nil, httperror.Unavailable(CodeMarketDataUnavailable, "the venue's market list has not loaded yet; retry shortly").Wrap(err)
+		}
 		if err != nil {
 			return nil, err
 		}

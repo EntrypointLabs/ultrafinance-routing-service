@@ -1332,6 +1332,33 @@ func TestMarketListing(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
 
+// TestMarketListingBeforeFirstLoad checks a venue whose live market list has not loaded answers 503 market_data_unavailable instead of a partial list, and the full list once it loads.
+func TestMarketListingBeforeFirstLoad(t *testing.T) {
+	fc := &fakeClient{name: venue.Jupiter, markets: []venue.Market{
+		{Venue: venue.Jupiter, Symbol: "SOL/USDC", Status: venue.MarketActive},
+		{Venue: venue.Jupiter, Symbol: "AAPLx/USDC", Status: venue.MarketActive},
+		{Venue: venue.Jupiter, Symbol: "TK1/USDC", Status: venue.MarketActive},
+	}}
+	fc.err = fmt.Errorf("jupiter: live token catalog has not loaded yet: %w", venue.ErrMarketDataUnavailable)
+	srv := newServer(t, fc)
+	tok, err := srv.auth.trusted.ServiceTokenWithScopes(testAudience, "markets:read")
+	require.NoError(t, err)
+
+	resp, body := doAs(t, srv, tok, http.MethodGet, "/v1/jupiter/markets", "", "")
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, body)
+	var refused httperror.Response
+	require.NoError(t, json.Unmarshal([]byte(body), &refused))
+	assert.Equal(t, httpapi.CodeMarketDataUnavailable, refused.Error.Code)
+	assert.Contains(t, refused.Error.Message, "not loaded yet")
+
+	fc.err = nil
+	resp, body = doAs(t, srv, tok, http.MethodGet, "/v1/jupiter/markets", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	var ms []venue.Market
+	require.NoError(t, json.Unmarshal([]byte(body), &ms))
+	assert.Len(t, ms, 3)
+}
+
 // API key tokens the key tests send: live keys of app 12 with every trading permission, a live key of app 12 with
 // market data only, a test key of app 12, a live key of app 13, and a key the fake vendoring has never issued.
 const (

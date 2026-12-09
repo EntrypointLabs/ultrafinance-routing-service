@@ -200,9 +200,12 @@ func (c *Client) toMarket(ctx context.Context, cat *catalogState, t Token) venue
 	return m
 }
 
-// Markets returns a USDC spot market for every catalog token.
+// Markets returns a USDC spot market for every catalog token, refusing with ErrMarketDataUnavailable until the live catalog has loaded once, so the static fallback is never listed as the whole venue.
 func (c *Client) Markets(ctx context.Context) ([]venue.Market, error) {
 	cat := c.cat.Load()
+	if c.cfg.live() && cat.fetched.IsZero() {
+		return nil, fmt.Errorf("jupiter: live token catalog has not loaded yet: %w", venue.ErrMarketDataUnavailable)
+	}
 	out := make([]venue.Market, 0, len(cat.tokens))
 	for _, t := range cat.tokens {
 		out = append(out, c.toMarket(ctx, cat, t))

@@ -74,14 +74,15 @@ const (
 )
 
 var (
-	ErrUnsupported   = errors.New("venue: operation unsupported")
-	ErrNotFound      = errors.New("venue: not found")
-	ErrInvalidOrder  = errors.New("venue: invalid order")
-	ErrUpstream      = errors.New("venue: upstream error")
-	ErrNotConfigured = errors.New("venue: not configured")
-	ErrUnconfirmed   = errors.New("venue: submitted, outcome unknown")
-	ErrRejected      = errors.New("venue: rejected by venue")
-	ErrRateLimited   = errors.New("venue: the venue is rate limiting requests, retry shortly")
+	ErrUnsupported           = errors.New("venue: operation unsupported")
+	ErrNotFound              = errors.New("venue: not found")
+	ErrInvalidOrder          = errors.New("venue: invalid order")
+	ErrUpstream              = errors.New("venue: upstream error")
+	ErrNotConfigured         = errors.New("venue: not configured")
+	ErrUnconfirmed           = errors.New("venue: submitted, outcome unknown")
+	ErrRejected              = errors.New("venue: rejected by venue")
+	ErrRateLimited           = errors.New("venue: the venue is rate limiting requests, retry shortly")
+	ErrMarketDataUnavailable = errors.New("venue: the venue's market list has not loaded yet, retry shortly")
 )
 
 // These are stable codes a Refusal carries: an order the venue will not take, and an account that holds too little for it.
