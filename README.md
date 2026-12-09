@@ -55,6 +55,8 @@ The running service serves the API reference at `/docs` and the spec at `/docs/o
 | GET | `/v1/route/instruments` | token | instruments more than one venue trades as the same product; see [Routed orders](#routed-orders) |
 | POST | `/v1/route/quote` | token + body `accounts` | prices the order on every eligible venue at once and names the best; no `Idempotency-Key` |
 | POST | `/v1/route/orders` | token + body `accounts` | routes, then places on the chosen venue through the `/v1/{venue}/orders` path; `X-UF-Venue` names it |
+| GET | `/v1/internal/agent-spend?agent_id=` | service token | what agents counted against their daily limits today; see [Service reads](#service-reads) |
+| GET | `/v1/internal/copy-volume?app_id=&days=` | service token | what an app's customers copied; see [Service reads](#service-reads) |
 
 ### Routed orders
 
@@ -180,7 +182,27 @@ An order that only closes a position, `reduceOnly` or a sell of spot or predicti
 | `403` | `agent_order_limit_exceeded` | orders only: the order is priced above the agent's per-order limit |
 | `403` | `agent_daily_limit_exceeded` | orders only: the order would take the agent's UTC day past its daily limit |
 
-A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit and the daily limit.
+A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit, the daily limit and copied volume.
+
+#### Copied orders
+
+An API key may mark an order as a copy with `"copyOf": {"traderId": "<uuid>", "leaderOrderId": "<1 to 128 characters>"}`; a login token that sends it gets `400`, and quotes ignore it. The order is recorded in `copy_order` under its venue and `Idempotency-Key`, so a retry never counts twice: `pending` before it is sent, `placed` once the venue took it, `skipped` when the venue, a trading policy or an agent limit refused it. An order with an unknown outcome stays `pending` and counts as neither. Its `notional_usd` is the USD figure the order was priced at, so a sell of spot or prediction shares and a reduce-only order record `0`.
+
+#### Service reads
+
+Two reads for other UltraFinance services. Both need a service token; an API key or a user token gets `403 forbidden`.
+
+`GET /v1/internal/agent-spend?agent_id=<uuid>&agent_id=<uuid>` (at most 200 ids) answers what each agent's orders counted on the current UTC day. Agents with nothing counted are left out.
+
+```json
+{"day": "2026-12-09", "items": [{"agent_id": "0193f6a2-0000-7000-8000-000000000001", "spent_usd": "12.50"}]}
+```
+
+`GET /v1/internal/copy-volume?app_id=<int>&days=<1 to 90>` (`days` defaults to 30) answers the USD and number of an app's `placed` copied orders and the number `skipped`, recorded in the last `days` days.
+
+```json
+{"days": 30, "copied_volume_usd": "0.00", "copied_orders": 0, "skipped_orders": 0}
+```
 
 ### Errors
 

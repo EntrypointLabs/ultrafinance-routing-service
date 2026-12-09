@@ -164,6 +164,33 @@ func (s *Store) Run(ctx context.Context) {
 	}
 }
 
+// SpentToday returns what each of the given agents has counted on the current UTC day, as that day and a USD amount per agent; agents with nothing counted are left out.
+func (s *Store) SpentToday(ctx context.Context, agentIDs []string) (string, map[string]string, error) {
+	day := s.now().UTC().Format(time.DateOnly)
+	spent := make(map[string]string, len(agentIDs))
+	if len(agentIDs) == 0 {
+		return day, spent, nil
+	}
+	var rows []struct {
+		AgentID  string `bun:"agent_id"`
+		SpentUSD string `bun:"spent_usd"`
+	}
+	err := s.db.NewRaw(
+		"select d.agent_id, d.spent_usd from agent_spend_day d where d.day = ?::date and d.agent_id in (?)",
+		day, bun.In(agentIDs)).Scan(ctx, &rows)
+	if err != nil {
+		return "", nil, fmt.Errorf("spend: read agents' day: %w", err)
+	}
+	for _, r := range rows {
+		amount, err := Cents(r.SpentUSD, false)
+		if err != nil {
+			return "", nil, err
+		}
+		spent[r.AgentID] = Money(amount)
+	}
+	return day, spent, nil
+}
+
 // prune deletes order and day rows from before the keep period.
 func (s *Store) prune(ctx context.Context) error {
 	before := s.now().UTC().Add(-s.keep).Format(time.DateOnly)

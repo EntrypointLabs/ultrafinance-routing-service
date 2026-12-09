@@ -34,6 +34,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/config"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/copytrade"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/httpapi"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/spend"
@@ -2190,16 +2191,36 @@ func doChannel(t *testing.T, srv *testServer, token, channel, method, path, key,
 	return resp, string(b)
 }
 
-// newStoreServer starts a test API server that signs API keys in through the fakes and counts agent spending in a fresh test database.
+// newStoreServer starts a test API server that signs API keys in through the fakes and counts agent spending and copied orders in a fresh test database.
 func newStoreServer(t *testing.T, fc *fakeClient, vc venue.Client) *testServer {
 	t.Helper()
 	_, keys := newKeyFakes(t)
 	db := testdb.New(t).DB
-	o := serverOpts{keys: keys, cfg: httpapi.Config{Spending: spend.New(db, 0, nil)}}
+	o := serverOpts{keys: keys, cfg: httpapi.Config{Spending: spend.New(db, 0, nil), Copies: copytrade.New(db)}}
 	if vc != nil {
 		o.wrap = func(*fakeClient) venue.Client { return vc }
 	}
 	return newServerWith(t, fc, o)
+}
+
+// agentSpend reads what the given agents counted today with a service token.
+func agentSpend(t *testing.T, srv *testServer, agentIDs ...string) httpapi.AgentSpendResponse {
+	t.Helper()
+	resp, body := doAs(t, srv, serviceToken(t, srv.auth.trusted), http.MethodGet, "/v1/internal/agent-spend?agent_id="+strings.Join(agentIDs, "&agent_id="), "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	var out httpapi.AgentSpendResponse
+	require.NoError(t, json.Unmarshal([]byte(body), &out))
+	return out
+}
+
+// copyVolume reads what an app's customers copied over the last 30 days with a service token.
+func copyVolume(t *testing.T, srv *testServer, appID int) httpapi.CopyVolumeResponse {
+	t.Helper()
+	resp, body := doAs(t, srv, serviceToken(t, srv.auth.trusted), http.MethodGet, "/v1/internal/copy-volume?app_id="+strconv.Itoa(appID), "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	var out httpapi.CopyVolumeResponse
+	require.NoError(t, json.Unmarshal([]byte(body), &out))
+	return out
 }
 
 // TestTradingPolicy checks every trading policy and agent allowance refusal on both the quote and the order route: the agent's channel, its allowed markets, the tier's products, blocked countries, venue pins, leverage caps and the per-order limit. A refused order is never priced, counted or sent, orders that only close a position pass, and login tokens and customers without a policy are not checked.
@@ -2368,12 +2389,14 @@ func TestTradingPolicy(t *testing.T) {
 		assert.Equal(t, "this order needs 60.00 USD but the agent may move at most 50.00 USD per order", decodeError(t, out).Error.Message)
 		assert.EqualValues(t, 1, fc.priced.Load())
 		assert.Zero(t, fc.placed.Load())
+		assert.Empty(t, agentSpend(t, srv, orderAgentID).Items, "a refused order counts nothing against the day")
 
 		for range 2 {
 			resp, out = place(t, srv, fc, orderAgent, orderOf("buy", "0.5", "100"))
 			require.Equal(t, http.StatusOK, resp.StatusCode, out)
 		}
 		assert.EqualValues(t, 3, fc.priced.Load(), "each order is priced once for both limits")
+		assert.Equal(t, []httpapi.AgentSpend{{AgentID: orderAgentID, SpentUSD: "100.00"}}, agentSpend(t, srv, orderAgentID).Items)
 		resp, out = place(t, srv, fc, orderAgent, orderOf("buy", "0.1", "100"))
 		requireCode(t, resp, out, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
 		resp, out = place(t, srv, fc, orderAgent, orderFor("acct1", "sell", `,"reduceOnly":true`))
@@ -2392,4 +2415,120 @@ func TestTradingPolicy(t *testing.T) {
 		assert.Zero(t, fc.marketReads.Load(), "an order nothing restricts needs no market read")
 		assert.Zero(t, fc.priced.Load())
 	})
+}
+
+// TestCopyAttribution checks an API key's order that names what it copies is recorded once however often it is retried, counted as placed when the venue took it and as skipped when the venue, a trading policy or an agent limit refused it, left out while its outcome is unknown, and that copyOf is validated, refused for login tokens and ignored by quotes.
+func TestCopyAttribution(t *testing.T) {
+	const copyOf = `,"copyOf":{"traderId":"0193F6A2-0000-7000-8000-0000000000AA","leaderOrderId":"lead-1"}`
+	fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+	srv := newStoreServer(t, fc, nil)
+	send := func(token, key, body string) (*http.Response, string) {
+		return doAs(t, srv, token, http.MethodPost, "/v1/phoenix/orders", key, body)
+	}
+	body := orderFor("acct1", "buy", copyOf)
+
+	for range 3 {
+		resp, out := send(liveKey, "copy-1", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+	}
+	assert.EqualValues(t, 1, fc.placed.Load())
+	assert.EqualValues(t, 1, fc.priced.Load(), "a copied order is priced once, whoever sends it")
+	assert.Equal(t, httpapi.CopyVolumeResponse{Days: 30, CopiedVolumeUSD: "100.00", CopiedOrders: 1}, copyVolume(t, srv, 12))
+
+	fc.err = venue.ErrRejected
+	resp, out := send(liveKey, "copy-rejected", body)
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, out)
+	assert.Equal(t, httpapi.CopyVolumeResponse{Days: 30, CopiedVolumeUSD: "100.00", CopiedOrders: 1, SkippedOrders: 1}, copyVolume(t, srv, 12))
+
+	fc.err = venue.ErrUnconfirmed
+	resp, out = send(liveKey, "copy-unknown", body)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, out)
+	assert.Equal(t, httpapi.CopyVolumeResponse{Days: 30, CopiedVolumeUSD: "100.00", CopiedOrders: 1, SkippedOrders: 1}, copyVolume(t, srv, 12), "an unknown outcome counts as neither")
+
+	fc.err = venue.ErrUpstream
+	resp, out = send(liveKey, "copy-retried", body)
+	require.Equal(t, http.StatusBadGateway, resp.StatusCode, out)
+	assert.Equal(t, 2, copyVolume(t, srv, 12).SkippedOrders)
+	fc.err = nil
+	resp, out = send(liveKey, "copy-retried", body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, out)
+	assert.Equal(t, httpapi.CopyVolumeResponse{Days: 30, CopiedVolumeUSD: "200.00", CopiedOrders: 2, SkippedOrders: 1}, copyVolume(t, srv, 12), "a retry that goes through counts as placed, once")
+
+	priced := fc.priced.Load()
+	resp, out = send(liveKey, "copy-blocked", orderFor("blocked", "buy", copyOf))
+	requireCode(t, resp, out, http.StatusForbidden, httpapi.CodeRegionBlocked)
+	assert.Equal(t, priced, fc.priced.Load(), "a copy the policy refuses is never priced")
+	assert.Equal(t, httpapi.CopyVolumeResponse{Days: 30, CopiedVolumeUSD: "200.00", CopiedOrders: 2, SkippedOrders: 2}, copyVolume(t, srv, 12))
+
+	resp, out = send(agentKey, "copy-agent-1", body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, out)
+	resp, out = send(agentKey, "copy-agent-2", body)
+	requireCode(t, resp, out, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+	assert.Equal(t, httpapi.CopyVolumeResponse{Days: 30, CopiedVolumeUSD: "300.00", CopiedOrders: 3, SkippedOrders: 3}, copyVolume(t, srv, 12))
+	assert.Equal(t, httpapi.CopyVolumeResponse{Days: 30, CopiedVolumeUSD: "0.00"}, copyVolume(t, srv, 13), "another app has its own figures")
+
+	placed := fc.placed.Load()
+	resp, out = send(srv.token, "copy-user", body)
+	requireCode(t, resp, out, http.StatusBadRequest, httperror.CodeBadRequest)
+	for i, bad := range []string{
+		`,"copyOf":{"traderId":"trader-1","leaderOrderId":"lead-1"}`,
+		`,"copyOf":{"traderId":"0193f6a2-0000-7000-8000-0000000000aa","leaderOrderId":""}`,
+		`,"copyOf":{"traderId":"0193f6a2-0000-7000-8000-0000000000aa","leaderOrderId":"` + strings.Repeat("x", 129) + `"}`,
+		`,"copyOf":{"traderId":"0193f6a2-0000-7000-8000-0000000000aa","leaderOrderId":"lead-1","venue":"phoenix"}`,
+	} {
+		resp, out = send(liveKey, "copy-bad-"+strconv.Itoa(i), orderFor("acct1", "buy", bad))
+		requireCode(t, resp, out, http.StatusBadRequest, httperror.CodeBadRequest)
+	}
+	assert.Equal(t, placed, fc.placed.Load())
+	resp, out = doAs(t, srv, srv.token, http.MethodPost, "/v1/phoenix/quote", "", body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "a quote ignores copyOf: "+out)
+	assert.Equal(t, 3, copyVolume(t, srv, 12).CopiedOrders)
+
+	_, keys := newKeyFakes(t)
+	bare := newServerWith(t, fc, serverOpts{keys: keys})
+	resp, out = doAs(t, bare, liveKey, http.MethodPost, "/v1/phoenix/orders", "copy-nowhere", body)
+	requireCode(t, resp, out, http.StatusServiceUnavailable, httpapi.CodeNotConfigured)
+	resp, out = doAs(t, bare, liveKey, http.MethodPost, "/v1/phoenix/orders", "plain", orderFor("acct1", "buy", ""))
+	require.Equal(t, http.StatusOK, resp.StatusCode, out)
+}
+
+// TestInternalReads checks the agent spend and copied volume reads answer service tokens only, validate their input, report today's spending per agent with unknown agents left out, and answer 503 without their stores.
+func TestInternalReads(t *testing.T) {
+	fc := &fakeClient{name: venue.Phoenix}
+	srv := newStoreServer(t, fc, nil)
+	service := serviceToken(t, srv.auth.untrusted)
+	resp, body := doAs(t, srv, agentKey, http.MethodPost, "/v1/phoenix/orders", "spend-1", orderOf("buy", "0.4", "100"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+
+	got := agentSpend(t, srv, strings.ToUpper(limitedAgentID), freeAgentID)
+	assert.Equal(t, time.Now().UTC().Format(time.DateOnly), got.Day)
+	assert.Equal(t, []httpapi.AgentSpend{{AgentID: limitedAgentID, SpentUSD: "40.00"}}, got.Items)
+	resp, body = doAs(t, srv, service, http.MethodGet, "/v1/internal/agent-spend", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.JSONEq(t, `{"day":"`+got.Day+`","items":[]}`, body)
+
+	for _, path := range []string{"/v1/internal/agent-spend?agent_id=" + limitedAgentID, "/v1/internal/copy-volume?app_id=12"} {
+		for name, token := range map[string]string{"api key": liveKey, "agent key": agentKey, "user token": srv.token} {
+			resp, body = doAs(t, srv, token, http.MethodGet, path, "", "")
+			require.Equal(t, http.StatusForbidden, resp.StatusCode, name+" "+path+": "+body)
+		}
+		resp, body = doAs(t, srv, "", http.MethodGet, path, "", "")
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode, body)
+	}
+
+	many := strings.Repeat("&agent_id="+limitedAgentID, 201)
+	for _, bad := range []string{"/v1/internal/agent-spend?agent_id=bot-1", "/v1/internal/agent-spend?" + many[1:], "/v1/internal/copy-volume", "/v1/internal/copy-volume?app_id=0", "/v1/internal/copy-volume?app_id=12&days=91", "/v1/internal/copy-volume?app_id=12&days=0"} {
+		resp, body = doAs(t, srv, service, http.MethodGet, bad, "", "")
+		requireCode(t, resp, body, http.StatusBadRequest, httperror.CodeBadRequest)
+	}
+	resp, body = doAs(t, srv, service, http.MethodGet, "/v1/internal/copy-volume?app_id=12&days=7", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.JSONEq(t, `{"days":7,"copied_volume_usd":"0.00","copied_orders":0,"skipped_orders":0}`, body)
+	assert.Equal(t, 30, copyVolume(t, srv, 12).Days)
+
+	bare := newServer(t, fc)
+	for _, path := range []string{"/v1/internal/agent-spend?agent_id=" + limitedAgentID, "/v1/internal/copy-volume?app_id=12"} {
+		resp, body = doAs(t, bare, serviceToken(t, bare.auth.trusted), http.MethodGet, path, "", "")
+		requireCode(t, resp, body, http.StatusServiceUnavailable, httpapi.CodeNotConfigured)
+	}
 }

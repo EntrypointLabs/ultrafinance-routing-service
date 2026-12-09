@@ -207,3 +207,33 @@ func TestPrune(t *testing.T) {
 	require.NoError(t, s.db.NewRaw("select count(*) from agent_spend_order where agent_id = ?", agent).Scan(ctx, &orders))
 	assert.Equal(t, 1, orders)
 }
+
+// TestSpentToday checks the read returns what the named agents counted on the current UTC day in whole cents and leaves out agents with nothing counted, other days and agents not asked for.
+func TestSpentToday(t *testing.T) {
+	ctx := context.Background()
+	noon := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s := newStore(t, noon)
+	busy, idle, unasked := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for key, amount := range map[string]string{"phoenix a": "12.5", "phoenix b": "0.004"} {
+		_, err := s.Reserve(ctx, Order{AgentID: busy, Key: key, AmountUSD: amount, LimitUSD: "100"})
+		require.NoError(t, err)
+	}
+	_, err := s.Reserve(ctx, Order{AgentID: unasked, Key: "phoenix a", AmountUSD: "7", LimitUSD: "100"})
+	require.NoError(t, err)
+
+	day, spent, err := s.SpentToday(ctx, []string{busy, idle})
+	require.NoError(t, err)
+	assert.Equal(t, "2026-12-08", day)
+	assert.Equal(t, map[string]string{busy: "12.51"}, spent)
+
+	day, spent, err = s.SpentToday(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-12-08", day)
+	assert.Empty(t, spent)
+
+	s.now = func() time.Time { return noon.Add(24 * time.Hour) }
+	day, spent, err = s.SpentToday(ctx, []string{busy})
+	require.NoError(t, err)
+	assert.Equal(t, "2026-12-09", day)
+	assert.Empty(t, spent, "a new UTC day starts at nothing")
+}

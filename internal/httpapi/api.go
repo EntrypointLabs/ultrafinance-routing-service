@@ -32,6 +32,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/docs"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/copytrade"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/spend"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
@@ -43,7 +44,7 @@ const maxDecimalLen = 39
 // decimalPattern matches a plain number with up to 20 whole digits and 18 decimal places.
 var decimalPattern = regexp.MustCompile(`^\d{1,20}(\.\d{1,18})?$`)
 
-// Config holds the time limits, page sizes and body size limit for the HTTP API, how long a route waits for prices and how old a book it trusts, and the store agent daily limits are counted in.
+// Config holds the time limits, page sizes and body size limit for the HTTP API, how long a route waits for prices and how old a book it trusts, the store agent daily limits are counted in and the store copied orders are recorded in.
 type Config struct {
 	RequestTimeout time.Duration
 	WriteTimeout   time.Duration
@@ -57,6 +58,7 @@ type Config struct {
 	CandleLookback time.Duration
 	JWKS           http.Handler
 	Spending       *spend.Store
+	Copies         *copytrade.Store
 }
 
 // API serves the HTTP routes and passes each request to the right trading venue.
@@ -138,7 +140,7 @@ func RateLimitKey(c *gin.Context) string {
 	return "ip:" + c.ClientIP()
 }
 
-// Register adds the health check, the API reference pages and all versioned venue routes to the router.
+// Register adds the health check, the API reference pages, the service-only reads and all versioned venue routes to the router.
 func (a *API) Register(r gin.IRouter, g Guards) {
 	r.GET(HealthPath, g.RateLimit, health(g.Degraded))
 	if a.cfg.JWKS != nil {
@@ -148,6 +150,9 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 	v1 := r.Group("/v1", g.Auth, g.RateLimit)
 	reads := v1.Group("", Timeout(a.cfg.RequestTimeout))
 	reads.GET("/venues", keyauth.RequireScope(apikey.ScopeMarketsRead), a.venues)
+	internal := reads.Group("/internal", requireService)
+	internal.GET("/agent-spend", a.agentSpend)
+	internal.GET("/copy-volume", a.copyVolume)
 	m := reads.Group("/:venue", keyauth.RequireScope(apikey.ScopeMarketsRead))
 	m.GET("/markets", a.markets)
 	m.GET("/markets/:symbol", a.market)
@@ -823,6 +828,7 @@ func (a *API) fills(c *gin.Context) {
 // @Description | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
 // @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
 // @Description | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+// @Description | `copyOf` | Ignored by quotes. |
 // @Description
 // @Description - Decimal strings have up to 20 whole digits and 18 decimal places.
 // @Description - Unknown fields in the body answer `400` `bad_request`.
@@ -873,7 +879,7 @@ func (a *API) quote(c *gin.Context) {
 	})(c)
 }
 
-// placeOrder checks and sends a new order, using the request key as the order ID when none is given; an API key's order passes its trading policy and its agent's limits first.
+// placeOrder checks and sends a new order, using the request key as the order ID when none is given; an API key's order passes its trading policy and its agent's limits first, and a copied order is recorded.
 // @Summary Place an order
 // @Description Sends an order to the venue.
 // @Description
@@ -889,6 +895,7 @@ func (a *API) quote(c *gin.Context) {
 // @Description | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
 // @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
 // @Description | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+// @Description | `copyOf` | Optional, API keys only. Marks the order as a copy: `traderId` is the followed trader's UUID and `leaderOrderId` the id of the order it copies, 1 to 128 characters. |
 // @Description
 // @Description - Decimal strings have up to 20 whole digits and 18 decimal places.
 // @Description - Unknown fields in the body answer `400` `bad_request`.
@@ -901,6 +908,7 @@ func (a *API) quote(c *gin.Context) {
 // @Description - An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on `jupiter`, `world` or `jupiter_pm` counts its `size`. A `phoenix` or `hyperliquid` order counts its full position value, `size` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.
 // @Description - An order that would pass the limit answers `403` `agent_daily_limit_exceeded`, and the message says how much of the limit is left. A retry with the same `Idempotency-Key` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.
 // @Description - An API key's order passes a trading policy before it is priced, counted or sent. Orders that only close a position, `reduceOnly` or a sell of spot or prediction shares, pass every rule but the agent's channel.
+// @Description - An order with `copyOf` is counted in the app's copied volume once, whatever the retries: as placed when the venue takes it, and as skipped when it is refused.
 // @Description
 // @Description | `403` code | Meaning |
 // @Description | --- | --- |
@@ -947,23 +955,32 @@ func (a *API) placeOrder(c *gin.Context) {
 	})(c)
 }
 
-// place sends a checked order to its venue the one way every order goes, venue-addressed or routed: the request key becomes the order ID when none is given and the order must pass admitOrder first.
+// place sends a checked order to its venue the one way every order goes, venue-addressed or routed: the request key becomes the order ID when none is given, the order must pass admitOrder first and a copy of a leader's trade is recorded with its outcome.
 func (a *API) place(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
 	if req.ClientID == "" {
 		req.ClientID = ClientIDFromKey(c.GetHeader(middleware.IdempotencyKeyHeader))
 	}
-	settle, err := a.admitOrder(ctx, vc, c, req)
+	copied, err := a.copyOrder(vc, c, req)
 	if err != nil {
+		return venue.OrderResult{}, err
+	}
+	settle, err := a.admitOrder(ctx, vc, c, req, copied)
+	if err != nil {
+		a.closeCopy(ctx, c, copied, copytrade.Skipped)
 		return venue.OrderResult{}, err
 	}
 	res, err := vc.PlaceOrder(ctx, req)
 	settle(err)
+	a.closeCopy(ctx, c, copied, a.copyStatus(err))
 	return res, err
 }
 
-// admitOrder runs everything a new order must pass before it is sent: the trading policy, pricing it once, the agent's per-order limit and counting it against the agent's daily limit. It returns what to do once the venue answers.
-func (a *API) admitOrder(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (func(error), error) {
+// admitOrder runs everything a new order must pass before it is sent: the trading policy, pricing it once, the agent's per-order limit, recording it when it is a copy and counting it against the agent's daily limit. It returns what to do once the venue answers.
+func (a *API) admitOrder(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest, copied *copytrade.Order) (func(error), error) {
 	amount, err := a.priceOrder(ctx, vc, c, req)
+	if openErr := a.openCopy(ctx, copied, amount); err == nil {
+		err = openErr
+	}
 	if err != nil {
 		return nil, err
 	}

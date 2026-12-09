@@ -285,6 +285,13 @@ type PlaceOrderRequest struct {
 	TakeProfit   string      `json:"takeProfit,omitempty"`
 	StopLoss     string      `json:"stopLoss,omitempty"`
 	ClientID     string      `json:"clientId,omitempty"`
+	CopyOf       *CopyOf     `json:"copyOf,omitempty"`
+}
+
+// CopyOf marks an order as a copy of a followed trader's order, so copied volume can be counted; venues ignore it.
+type CopyOf struct {
+	TraderID      string `json:"traderId"`
+	LeaderOrderID string `json:"leaderOrderId"`
 }
 
 // DefaultLeverager is a venue that applies a leverage of its own to an order that names none, and says which.

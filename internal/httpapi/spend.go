@@ -33,7 +33,7 @@ func orderKey(vc venue.Client, c *gin.Context) string {
 	return string(vc.Name()) + " " + c.GetHeader(middleware.IdempotencyKeyHeader)
 }
 
-// orderCost prices an order once in USD when an agent's daily or per-order limit needs the figure; any other order is not priced and costs "".
+// orderCost prices an order once in USD when something needs the figure: an agent's daily or per-order limit, or a copied order; any other order is not priced and costs "".
 func (a *API) orderCost(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (string, error) {
 	caller, _ := keyauth.CallerFrom(c)
 	key := caller.Key
@@ -41,7 +41,7 @@ func (a *API) orderCost(ctx context.Context, vc venue.Client, c *gin.Context, re
 		return "", nil
 	}
 	limited := key.Kind == apikey.KindAgent && (key.AgentSpendLimitUSDDay != nil || key.AgentOrderLimitUSD != nil)
-	if !limited {
+	if !limited && req.CopyOf == nil {
 		return "", nil
 	}
 	return vc.SpendUSD(ctx, req)
