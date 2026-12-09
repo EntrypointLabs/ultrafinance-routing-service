@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/EntrypointLabs/ultrafinance-kit/auth"
+	"github.com/EntrypointLabs/ultrafinance-kit/httperror"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
@@ -267,6 +268,21 @@ func TestSignHyperliquid(t *testing.T) {
 			require.Equal(t, tc.code, refused.Code)
 			require.NotContains(t, refused.Message, "refused by the business's rules")
 			require.Len(t, f.bodies, tc.sent, tc.code)
+		}
+	})
+
+	t.Run("a transient refusal keeps its mark", func(t *testing.T) {
+		for _, transient := range []bool{true, false} {
+			c, f, req := setup(t)
+			var headers []string
+			if transient {
+				headers = []string{httperror.TransientHeader, "true"}
+			}
+			f.replies = []func(*gin.Context){refuse(http.StatusUnprocessableEntity, "daily_turnover_exceeded", headers...)}
+			_, err := c.SignHyperliquid(ctx, req)
+			var refused venue.Refusal
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, transient, refused.Transient)
 		}
 	})
 

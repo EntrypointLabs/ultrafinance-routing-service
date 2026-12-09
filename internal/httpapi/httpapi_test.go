@@ -670,6 +670,31 @@ func testRejectedIsCached(t *testing.T) {
 	assert.EqualValues(t, 1, fc.placed.Load())
 }
 
+// testTransientRefusalCheckedAgain checks a refusal resting on state that can change is not stored, so the same key runs again and places the order once it clears, and that order is then replayed without a third run.
+func testTransientRefusalCheckedAgain(t *testing.T) {
+	for _, refused := range []venue.Refusal{
+		{Status: http.StatusLocked, Code: "signing_paused", Message: "trading is paused for this business", Transient: true},
+		{Status: http.StatusUnprocessableEntity, Code: "daily_turnover_exceeded", Message: "the order would pass the daily turnover", Transient: true},
+		{Status: http.StatusUnprocessableEntity, Code: "builder_missing", Message: "no builder wallet is active", Transient: true},
+		{Status: http.StatusUnprocessableEntity, Code: venue.CodeInsufficientFunds, Message: "the account does not hold enough to place this order", Transient: true},
+	} {
+		fc := &fakeClient{name: venue.Phoenix, err: fmt.Errorf("signing: %w", refused)}
+		srv := newServer(t, fc)
+		resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		require.Equal(t, refused.Status, resp.StatusCode, refused.Code)
+		assert.Contains(t, body, `"code":"`+refused.Code+`"`)
+		assert.Equal(t, "true", resp.Header.Get(httperror.TransientHeader), refused.Code)
+		fc.err = nil
+		resp, first := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, refused.Code)
+		assert.Empty(t, resp.Header.Get(middleware.IdempotencyReplayedHeader), refused.Code)
+		resp, again := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k1", orderBody)
+		assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader), refused.Code)
+		assert.Equal(t, first, again, refused.Code)
+		assert.EqualValues(t, 2, fc.placed.Load(), refused.Code)
+	}
+}
+
 // testRefusalKeepsItsCode checks a coded refusal reaches the caller with its own status, code and message, a 503 included, and never the generic rejected text.
 func testRefusalKeepsItsCode(t *testing.T) {
 	for _, want := range []venue.Refusal{
@@ -1187,6 +1212,7 @@ func TestIdempotency(t *testing.T) {
 	t.Run("pending result cached", testPendingResultIsCached)
 	t.Run("rejected cached", testRejectedIsCached)
 	t.Run("a coded refusal keeps its code", testRefusalKeepsItsCode)
+	t.Run("a transient refusal is checked again", testTransientRefusalCheckedAgain)
 	t.Run("validation failure not stored", testValidationFailureNotStored)
 	t.Run("store full rejects", testStoreFullRejects)
 	t.Run("quote needs no key", testQuoteNeedsNoKey)

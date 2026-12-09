@@ -177,9 +177,9 @@ func setBuilder(action any, fee *signer.BuilderFee) (any, error) {
 	return a, nil
 }
 
-// aboveCap is the refusal the caller sees when leverage could not be brought under the business's cap.
+// aboveCap is the transient refusal the caller sees when leverage could not be brought under the business's cap; the order was not sent.
 func aboveCap(above signer.LeverageAboveCapError) error {
-	return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: signer.CodeLeverageAboveCap, Message: above.Message}
+	return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: signer.CodeLeverageAboveCap, Message: above.Message, Transient: true}
 }
 
 // lowerLeverage sets the account's leverage on the refused market to the business's cap, keeping its margin mode; an

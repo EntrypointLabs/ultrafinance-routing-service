@@ -118,7 +118,7 @@ func (c *Client) planOrder(ctx context.Context, req venue.PlaceOrderRequest) (or
 	return p, c.checkLimit(p)
 }
 
-// orderRefusal turns Jupiter's 400 or 422 for an order it will not build into this service's own refusal, logging Jupiter's code instead of sending it to the caller.
+// orderRefusal turns Jupiter's 400 or 422 for an order it will not build into this service's own refusal, logging Jupiter's code instead of sending it to the caller; too little money is transient, since nothing was sent.
 func (c *Client) orderRefusal(err error) error {
 	apiErr, ok := errors.AsType[*venue.APIError](err)
 	if !ok || (apiErr.Status != http.StatusBadRequest && apiErr.Status != http.StatusUnprocessableEntity) {
@@ -126,7 +126,7 @@ func (c *Client) orderRefusal(err error) error {
 	}
 	c.log.Info("jupiter pm refused to build an order", zap.Int("status", apiErr.Status), zap.String("code", apiErr.Code))
 	if strings.EqualFold(apiErr.Code, codeInsufficientFunds) {
-		return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: venue.CodeInsufficientFunds, Message: "the account does not hold enough to place this order"}
+		return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: venue.CodeInsufficientFunds, Message: "the account does not hold enough to place this order", Transient: true}
 	}
 	return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: venue.CodeRejected, Message: "Jupiter could not build this order; check the market is open and the size is one it takes"}
 }

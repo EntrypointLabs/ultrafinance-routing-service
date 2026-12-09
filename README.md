@@ -207,7 +207,8 @@ If some legs of a cancel-all succeed and others fail, the response is `207` with
 - A replay of the same request returns the stored response with `Idempotent-Replayed: true`.
 - The same key with a different method, path or body returns `422`.
 - A duplicate sent while the original is still running returns `409`.
-- `2xx` (including `pending` results and `207`) and `4xx` other than `400` are stored and replayed.
+- `2xx` (including `pending` results and `207`) and `4xx` other than `400`, `423`, `429` and transient refusals are stored and replayed; they depend only on the request, or came after the order reached the venue.
+- A refusal that rests on state or time that can change carries `Idempotent-Transient: true` and releases the key, so the same key is checked afresh once the condition clears: `423` (`signing_paused`, `customer_inactive`, `signing_refused`), `429`, the business's trading rules (`trade_refused`, `order_above_cap`, `daily_turnover_exceeded`, `price_outside_band`, `leverage_above_cap`, `builder_missing`), `insufficient_funds` found before sending, and `agent_daily_limit_exceeded`. Each is made before anything is sent to the venue; a venue's own `rejected` answer to a sent order stays stored.
 - `400` validation failures release the key, so the corrected request can reuse it.
 - Every `5xx` releases the key. Adapters guarantee that a `5xx` means nothing was submitted, so the same key can be retried.
 - `202` locks the key as unknown: replays return the same `202`. Reconcile, then retry with a new key.

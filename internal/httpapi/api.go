@@ -212,13 +212,13 @@ func (a *API) respond(c *gin.Context, v any, err error) {
 	c.JSON(status, v)
 }
 
-// publicError turns an error into the status code and message that are safe to show the caller; a venue.Refusal keeps its own status, code and message.
+// publicError turns an error into the status code and message that are safe to show the caller; a venue.Refusal keeps its own status, code, message and transient mark.
 func (a *API) publicError(c *gin.Context, err error) *httperror.Error {
 	if he, ok := errors.AsType[*httperror.Error](err); ok {
 		return he
 	}
 	if refused, ok := errors.AsType[venue.Refusal](err); ok {
-		return (&httperror.Error{Status: refused.Status, Code: refused.Code, Message: refused.Message, Public: true}).Wrap(err)
+		return (&httperror.Error{Status: refused.Status, Code: refused.Code, Message: refused.Message, Public: true, Transient: refused.Transient}).Wrap(err)
 	}
 	he := a.errors.Map(err)
 	switch {

@@ -89,11 +89,12 @@ const (
 	CodeInsufficientFunds = "insufficient_funds"
 )
 
-// Refusal is a refusal the caller sees as it is: the HTTP status, a stable code and a plain message that names nothing internal.
+// Refusal is a refusal the caller sees as it is: the HTTP status, a stable code and a plain message that names nothing internal; Transient marks one that rests on state or time that can change and was made before anything was sent.
 type Refusal struct {
-	Status  int
-	Code    string
-	Message string
+	Status    int
+	Code      string
+	Message   string
+	Transient bool
 }
 
 // Error returns the code and the message.

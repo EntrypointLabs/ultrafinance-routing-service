@@ -28,7 +28,7 @@ const (
 	releaseTimeout              = 5 * time.Second
 )
 
-// reserveSpend counts an agent key's order against its agent's daily limit before it is placed and returns what to do once the venue answers; callers that are not agents with a limit pass without being priced.
+// reserveSpend counts an agent key's order against its agent's daily limit before it is placed and returns what to do once the venue answers; callers that are not agents with a limit pass without being priced, and an order over the limit is a transient refusal.
 func (a *API) reserveSpend(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (func(error), error) {
 	keep := func(error) {}
 	caller, _ := keyauth.CallerFrom(c)
@@ -50,7 +50,7 @@ func (a *API) reserveSpend(ctx context.Context, vc venue.Client, c *gin.Context,
 	}
 	counted, err := a.cfg.Spending.Reserve(ctx, order)
 	if over, ok := errors.AsType[*spend.LimitError](err); ok {
-		return nil, httperror.New(http.StatusForbidden, CodeAgentDailyLimitExceeded, over.Error())
+		return nil, httperror.New(http.StatusForbidden, CodeAgentDailyLimitExceeded, over.Error()).AsTransient()
 	}
 	if err != nil {
 		return nil, err
