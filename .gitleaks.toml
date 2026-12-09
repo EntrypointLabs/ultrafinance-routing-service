@@ -1,0 +1,18 @@
+# Extends the default rules. Each entry below is one exact string that is not a secret; nothing is allowed by path.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The next setting's name and value in .env.example, read as the value of the empty setting above it"
+regexTarget = "secret"
+regexes = ['^JUPITER_PRICE_TTL=5s$']
+
+[[allowlists]]
+description = "A made-up key the Solana client tests use to check that errors never show it"
+regexTarget = "secret"
+regexes = ['^api\-key\-s3cr3t$']
+
+[[allowlists]]
+description = "A Solana public key (32 bytes) in the Phoenix test fixtures"
+regexTarget = "secret"
+regexes = ['^2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ$']
