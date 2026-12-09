@@ -48,7 +48,7 @@ type ClaimRequest struct {
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, and agent_access_denied for an agent key on a channel its agent may not use"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
@@ -70,6 +70,9 @@ func (a *API) modifyOrder(c *gin.Context) {
 			return venue.OrderResult{}, err
 		}
 		if err := authorize(c, req.Account); err != nil {
+			return venue.OrderResult{}, err
+		}
+		if err := checkCallerAccess(c); err != nil {
 			return venue.OrderResult{}, err
 		}
 		m, ok := vc.(venue.Modifier)

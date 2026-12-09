@@ -334,6 +334,13 @@ definitions:
           $ref: '#/definitions/venue.TimeInForce'
         type: array
     type: object
+  venue.CopyOf:
+    properties:
+      leaderOrderId:
+        type: string
+      traderId:
+        type: string
+    type: object
   venue.Fill:
     properties:
       fee:
@@ -540,6 +547,8 @@ definitions:
         type: string
       clientId:
         type: string
+      copyOf:
+        $ref: '#/definitions/venue.CopyOf'
       leverage:
         type: string
       price:
@@ -2302,7 +2311,8 @@ paths:
         "403":
           description: Caller may not act on this account, the API key lacks trading:write
             (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
-            or origin_not_allowed for a key used from elsewhere
+            or origin_not_allowed for a key used from elsewhere, and agent_access_denied
+            for an agent key on a channel its agent may not use
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -2377,6 +2387,7 @@ paths:
         | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
         | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
         | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+        | `copyOf` | Optional, API keys only. Marks the order as a copy: `traderId` is the followed trader's UUID and `leaderOrderId` the id of the order it copies, 1 to 128 characters. |
 
         - Decimal strings have up to 20 whole digits and 18 decimal places.
         - Unknown fields in the body answer `400` `bad_request`.
@@ -2389,6 +2400,7 @@ paths:
         - An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on `jupiter`, `world` or `jupiter_pm` counts its `size`. A `phoenix` or `hyperliquid` order counts its full position value, `size` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.
         - An order that would pass the limit answers `403` `agent_daily_limit_exceeded`, and the message says how much of the limit is left. A retry with the same `Idempotency-Key` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.
         - An API key's order passes a trading policy before it is priced, counted or sent. Orders that only close a position, `reduceOnly` or a sell of spot or prediction shares, pass every rule but the agent's channel.
+        - An order with `copyOf` is counted in the app's copied volume once, whatever the retries: as placed when the venue takes it, and as skipped when it is refused.
 
         | `403` code | Meaning |
         | --- | --- |
@@ -2532,6 +2544,7 @@ paths:
         | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
         | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
         | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
+        | `copyOf` | Ignored by quotes. |
 
         - Decimal strings have up to 20 whole digits and 18 decimal places.
         - Unknown fields in the body answer `400` `bad_request`.

@@ -2265,11 +2265,13 @@ func TestTradingPolicy(t *testing.T) {
 		body := orderFor("acct1", "buy", "")
 		refused(t, srv, fc, mcpAgent, body, apikey.CodeAgentAccessDenied)
 		refused(t, srv, fc, mcpAgent, orderFor("acct1", "sell", `,"reduceOnly":true`), apikey.CodeAgentAccessDenied)
+		resp, out := doAs(t, srv, mcpAgent, http.MethodPatch, "/v1/phoenix/orders", "mcp-modify", `{"account":"acct1","symbol":"BTC","orderId":"7","price":"101"}`)
+		requireCode(t, resp, out, http.StatusForbidden, apikey.CodeAgentAccessDenied)
 		for _, bad := range []string{"not-a-token", srv.token, serviceToken(t, srv.auth.otherAud)} {
 			resp, out := doChannel(t, srv, mcpAgent, bad, http.MethodPost, "/v1/phoenix/orders", "bad-"+strconv.Itoa(len(bad)), body)
 			requireCode(t, resp, out, http.StatusForbidden, apikey.CodeAgentAccessDenied)
 		}
-		resp, out := doChannel(t, srv, mcpAgent, channel, http.MethodPost, "/v1/phoenix/quote", "", body)
+		resp, out = doChannel(t, srv, mcpAgent, channel, http.MethodPost, "/v1/phoenix/quote", "", body)
 		require.Equal(t, http.StatusOK, resp.StatusCode, out)
 		resp, out = doChannel(t, srv, mcpAgent, channel, http.MethodPost, "/v1/phoenix/orders", "mcp-1", body)
 		require.Equal(t, http.StatusOK, resp.StatusCode, out)

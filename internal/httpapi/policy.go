@@ -115,6 +115,15 @@ func checkAgentAccess(c *gin.Context, key *keyauth.Key) error {
 	return httperror.New(http.StatusForbidden, apikey.CodeAgentAccessDenied, "this agent's keys may only be used through MCP")
 }
 
+// checkCallerAccess refuses a request made with an agent key on a channel its agent's access does not include; every other caller passes.
+func checkCallerAccess(c *gin.Context) error {
+	caller, _ := keyauth.CallerFrom(c)
+	if caller.Key == nil {
+		return nil
+	}
+	return checkAgentAccess(c, caller.Key)
+}
+
 // checkAgentMarket refuses an opening order in a market that is not on the agent's list of allowed markets, when it has one.
 func checkAgentMarket(key *keyauth.Key, symbol string) error {
 	if key.AgentAllowedMarkets == nil {
@@ -161,10 +170,7 @@ func productOf(kind venue.MarketKind) string {
 // routePin refuses an agent key used on a channel its agent's access does not include and returns the venue an API key caller's trading policy pins a routed product to, or "" when the caller is not an API key or nothing is pinned.
 func routePin(ctx context.Context, c *gin.Context, kind venue.MarketKind, account string) (string, error) {
 	caller, _ := keyauth.CallerFrom(c)
-	if caller.Key == nil {
-		return "", nil
-	}
-	if err := checkAgentAccess(c, caller.Key); err != nil {
+	if err := checkCallerAccess(c); err != nil || caller.Key == nil {
 		return "", err
 	}
 	acct, err := caller.Account(ctx, account)

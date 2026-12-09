@@ -169,7 +169,7 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 	w := v1.Group("/:venue", keyauth.RequireScope(apikey.ScopeTradingWrite), g.Idempotency)
 	w.POST("/orders", g.Channel, a.placeOrder)
 	w.DELETE("/orders", a.cancelOrder)
-	w.PATCH("/orders", a.modifyOrder)
+	w.PATCH("/orders", g.Channel, a.modifyOrder)
 	w.DELETE("/accounts/:account/orders", a.cancelAll)
 	w.POST("/accounts/:account/register", a.registerAccount)
 	w.POST("/accounts/:account/deposit", a.deposit)
