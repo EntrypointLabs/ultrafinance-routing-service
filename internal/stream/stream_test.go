@@ -348,7 +348,7 @@ func TestCandleFramesCarryInterval(t *testing.T) {
 	assert.Equal(t, "1h", m.Interval)
 }
 
-// TestPermanentPollError checks a venue error retrying cannot fix is sent to the subscriber and stops the poller.
+// TestPermanentPollError checks a venue error retrying cannot fix is sent to the subscriber, naming the symbol, and stops the poller.
 func TestPermanentPollError(t *testing.T) {
 	hs := newHarness(t, testConfig())
 	ws := hs.dial(t, "market-key")
@@ -358,6 +358,9 @@ func TestPermanentPollError(t *testing.T) {
 	assert.Equal(t, typeError, m.Type)
 	assert.Equal(t, "1", m.ID)
 	assert.Equal(t, httperror.CodeNotFound, m.Code)
+	assert.Equal(t, "symbol MISSING was not found on fake", m.Message)
+	assert.Equal(t, "MISSING", m.Symbol)
+	assert.Equal(t, "fake", m.Venue)
 	assert.Eventually(t, func() bool { return hs.pollers() == 0 }, 2*time.Second, 5*time.Millisecond)
 }
 

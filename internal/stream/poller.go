@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -31,6 +32,25 @@ type pollKey struct {
 	venue    venue.Name
 	target   string
 	interval string
+}
+
+// frame returns a frame of the given type naming the key's venue, interval and symbol or account.
+func (k pollKey) frame(typ string) ServerMessage {
+	msg := ServerMessage{Type: typ, Venue: string(k.venue), Interval: k.interval}
+	if channels[k.channel].account {
+		msg.Account = k.target
+	} else {
+		msg.Symbol = k.target
+	}
+	return msg
+}
+
+// notFound says which symbol or account the venue does not know.
+func (k pollKey) notFound() string {
+	if channels[k.channel].account {
+		return fmt.Sprintf("account %s was not found on %s", k.target, k.venue)
+	}
+	return fmt.Sprintf("symbol %s was not found on %s", k.target, k.venue)
 }
 
 // channelSpec says which scope a channel needs, whether it is about an account, and how often it is polled.
@@ -198,12 +218,8 @@ func (h *Hub) poll(ctx context.Context, p *poller, last []byte, failing bool) ([
 		h.log.Error("encoding poll result", zap.Error(err))
 		return last, false, false
 	}
-	msg := ServerMessage{Type: p.key.channel, Venue: string(p.key.venue), Interval: p.key.interval, Data: raw, TS: time.Now().UnixMilli()}
-	if channels[p.key.channel].account {
-		msg.Account = p.key.target
-	} else {
-		msg.Symbol = p.key.target
-	}
+	msg := p.key.frame(p.key.channel)
+	msg.Data, msg.TS = raw, time.Now().UnixMilli()
 	frame, err := json.Marshal(msg)
 	if err != nil {
 		h.log.Error("encoding frame", zap.Error(err))
@@ -269,7 +285,11 @@ func (h *Hub) failed(p *poller, err error, failing bool) bool {
 		}
 		return false
 	}
-	code, msg := h.publicError(err)
+	reply := p.key.frame(typeError)
+	reply.Code, reply.Message = h.publicError(err)
+	if he.Status == http.StatusNotFound {
+		reply.Message = p.key.notFound()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.pollers[p.key] != p {
@@ -277,7 +297,8 @@ func (h *Hub) failed(p *poller, err error, failing bool) bool {
 	}
 	for s, id := range p.subs {
 		delete(s.subs, p.key)
-		s.reply(ServerMessage{Type: typeError, ID: id, Code: code, Message: msg})
+		reply.ID = id
+		s.reply(reply)
 	}
 	delete(h.pollers, p.key)
 	p.cancel()
