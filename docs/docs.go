@@ -321,7 +321,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -479,7 +479,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -855,7 +855,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -969,7 +969,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1106,7 +1106,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1248,7 +1248,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1566,7 +1566,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1677,7 +1677,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1816,7 +1816,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1934,7 +1934,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2045,7 +2045,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2166,7 +2166,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2295,7 +2295,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2443,7 +2443,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2724,7 +2724,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {

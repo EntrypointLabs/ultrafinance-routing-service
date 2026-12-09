@@ -56,7 +56,7 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// Key is what the vendoring service says about a key it accepted; an agent key also names its agent and, when the agent has one, its daily spend limit in USD.
+// Key is what the vendoring service says about a key it accepted; an agent key also names its agent and, when the agent has them, its daily and per-order limits in USD, its highest leverage, the markets it may open orders in and the channel it may be used on.
 type Key struct {
 	KeyID                 string   `json:"key_id"`
 	AppID                 int      `json:"app_id"`
@@ -66,6 +66,10 @@ type Key struct {
 	Scopes                []string `json:"scopes"`
 	AgentID               string   `json:"agent_id,omitempty"`
 	AgentSpendLimitUSDDay *string  `json:"agent_spend_limit_usd_day,omitempty"`
+	AgentOrderLimitUSD    *string  `json:"agent_order_limit_usd,omitempty"`
+	AgentMaxLeverage      *string  `json:"agent_max_leverage,omitempty"`
+	AgentAllowedMarkets   []string `json:"agent_allowed_markets,omitempty"`
+	AgentAccess           string   `json:"agent_access,omitempty"`
 }
 
 // verifyRequest is the body of a verify call.
@@ -192,6 +196,8 @@ func refusal(status int, code string) *httperror.Error {
 	switch {
 	case status == http.StatusUnauthorized && code == CodeInvalidAPIKey:
 		return httperror.New(http.StatusUnauthorized, CodeInvalidAPIKey, "invalid API key")
+	case status == http.StatusUnauthorized && code == apikey.CodeAgentExpired:
+		return apikey.Refusal(apikey.ErrAgentExpired)
 	case status == http.StatusForbidden && code == apikey.CodeIPNotAllowed:
 		return apikey.Refusal(apikey.ErrIPNotAllowed)
 	case status == http.StatusForbidden && code == apikey.CodeOriginNotAllowed:

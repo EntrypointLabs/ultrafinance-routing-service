@@ -92,6 +92,12 @@ func TestVerify(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, Key{KeyID: "uf_sk_live_abc", AppID: 12, AppPublicID: "app_x", Kind: "agent", Mode: "live", Scopes: []string{"trading:write"}, AgentID: "agent-1", AgentSpendLimitUSDDay: &limit}, k)
 
+	order, leverage := "50", "5"
+	f.reply.Store(answer(http.StatusOK, gin.H{"key_id": "uf_sk_live_abc", "app_id": 12, "kind": "agent", "mode": "live", "agent_id": "agent-1", "agent_order_limit_usd": order, "agent_max_leverage": leverage, "agent_allowed_markets": []string{"BTC-PERP"}, "agent_access": apikey.AgentAccessMCP}))
+	k, err = c.Verify(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, Key{KeyID: "uf_sk_live_abc", AppID: 12, Kind: "agent", Mode: "live", AgentID: "agent-1", AgentOrderLimitUSD: &order, AgentMaxLeverage: &leverage, AgentAllowedMarkets: []string{"BTC-PERP"}, AgentAccess: apikey.AgentAccessMCP}, k)
+
 	refusals := map[string]struct {
 		reply  func(*gin.Context)
 		status int
@@ -99,6 +105,7 @@ func TestVerify(t *testing.T) {
 	}{
 		"unknown key":     {answer(http.StatusUnauthorized, gin.H{"code": CodeInvalidAPIKey}), http.StatusUnauthorized, CodeInvalidAPIKey},
 		"nested code":     {answer(http.StatusUnauthorized, gin.H{"error": gin.H{"code": CodeInvalidAPIKey}}), http.StatusUnauthorized, CodeInvalidAPIKey},
+		"agent expired":   {answer(http.StatusUnauthorized, gin.H{"error": gin.H{"code": apikey.CodeAgentExpired}}), http.StatusUnauthorized, apikey.CodeAgentExpired},
 		"address refused": {answer(http.StatusForbidden, gin.H{"error": gin.H{"code": apikey.CodeIPNotAllowed}}), http.StatusForbidden, apikey.CodeIPNotAllowed},
 		"website refused": {answer(http.StatusForbidden, gin.H{"code": apikey.CodeOriginNotAllowed}), http.StatusForbidden, apikey.CodeOriginNotAllowed},
 	}

@@ -752,7 +752,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1043,7 +1044,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1154,7 +1156,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1257,7 +1260,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1347,7 +1351,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1608,7 +1613,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1690,7 +1696,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1800,7 +1807,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1887,7 +1895,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -1969,7 +1978,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -2058,7 +2068,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -2160,7 +2171,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -2418,7 +2430,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -2539,7 +2552,8 @@ paths:
             $ref: '#/definitions/httperror.Response'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string
@@ -2833,7 +2847,8 @@ paths:
             $ref: '#/definitions/httpapi.VenuesResponse'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
-            expired or revoked API key answers code invalid_api_key'
+            expired or revoked API key answers code invalid_api_key, and an agent
+            key whose access has expired answers agent_expired'
           schema:
             additionalProperties:
               type: string

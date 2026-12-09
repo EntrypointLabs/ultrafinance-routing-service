@@ -82,11 +82,12 @@ A business's API key works in place of a JWT: `Authorization: Bearer uf_sk_live_
 | `GET /v1/{venue}/accounts/*`, `POST /v1/{venue}/quote` | `trading:read` |
 | orders, modifies, cancels, `register`, `deposit`, `withdraw`, `claim` | `trading:write`; test keys are refused with `403 test_key_read_only` |
 
-A publishable key keeps only the read permissions it may hold (`markets:read`). A key acts only on wallets of its own business's customers: the account is checked with `GET {WALLET_URL}/internal/v1/apps/{app_id}/accounts/{account}`, cached 60 seconds for yes and 10 seconds for no; any other account returns `403 forbidden` before the venue is called. The rate limit and `Idempotency-Key` principal of a key is `apikey|<app_id>`, so all keys of one app share one allowance and one key space.
+A publishable key keeps only the read permissions it may hold (`markets:read`). A key acts only on wallets of its own business's customers: the account is checked with `GET {WALLET_URL}/internal/v1/apps/{app_id}/accounts/{account}`, cached 30 seconds for yes and 10 seconds for no; any other account returns `403 forbidden` before the venue is called. The rate limit and `Idempotency-Key` principal of a key is `apikey|<app_id>`, so all keys of one app share one allowance and one key space.
 
 | Status | Code | When |
 | --- | --- | --- |
 | `401` | `invalid_api_key` | unknown, wrong, expired or revoked key, or an app that does not accept it |
+| `401` | `agent_expired` | an agent key whose agent's access has expired |
 | `403` | `ip_not_allowed`, `origin_not_allowed` | the key or app does not allow this address or website |
 | `403` | `insufficient_scope` | the key lacks the route's permission |
 | `403` | `test_key_read_only` | a test key on a `trading:write` route |

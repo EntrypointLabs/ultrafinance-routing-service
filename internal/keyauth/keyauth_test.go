@@ -34,10 +34,13 @@ type stubOwners struct {
 	calls atomic.Int32
 }
 
-// AccountOwned reports whether the account is app 12's acct1.
-func (s *stubOwners) AccountOwned(_ context.Context, appID int, address string) (bool, error) {
+// AccountOf names a tier 2 customer in NG behind app 12's acct1 and nobody behind any other account.
+func (s *stubOwners) AccountOf(_ context.Context, appID int, address string) (Account, bool, error) {
 	s.calls.Add(1)
-	return appID == 12 && address == "acct1", s.err
+	if appID != 12 || address != "acct1" {
+		return Account{}, false, s.err
+	}
+	return Account{CustomerID: "c1", Tier: 2, Country: "NG"}, true, s.err
 }
 
 // requireCode checks err is an API error with the given status and code.
@@ -110,8 +113,8 @@ func TestVerifyToken(t *testing.T) {
 	requireCode(t, err, http.StatusServiceUnavailable, CodeAuthUnavailable)
 }
 
-// TestAuthorize checks a key acts only on its own app's customer wallets, answers are cached, and an ownership
-// outage or missing wallet service refuses rather than allows.
+// TestAuthorize checks a key acts only on its own app's customer wallets, answers are cached with the customer's
+// facts, and an ownership outage or missing wallet service refuses rather than allows.
 func TestAuthorize(t *testing.T) {
 	ctx := context.Background()
 	owners := &stubOwners{}
@@ -127,6 +130,15 @@ func TestAuthorize(t *testing.T) {
 	require.ErrorIs(t, mine.Authorize(ctx, ""), auth.ErrForbidden)
 	require.ErrorIs(t, mine.Authorize(ctx, string(make([]byte, maxAccountLen+1))), auth.ErrForbidden)
 	require.EqualValues(t, 3, owners.calls.Load(), "empty and oversized accounts are never sent")
+
+	acct, err := mine.Account(ctx, "acct1")
+	require.NoError(t, err)
+	require.Equal(t, Account{CustomerID: "c1", Tier: 2, Country: "NG"}, acct)
+	_, err = mine.Account(ctx, "acct2")
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	_, err = Caller{Claims: &auth.Claims{Subject: "u"}}.Account(ctx, "acct1")
+	require.ErrorIs(t, err, auth.ErrForbidden, "only a key caller has an account of its business")
+	require.EqualValues(t, 3, owners.calls.Load(), "the account's facts come from the cached ownership answer")
 
 	owners.err = errors.New("wallet down")
 	requireCode(t, mine.Authorize(ctx, "acct3"), http.StatusServiceUnavailable, CodeAuthUnavailable)

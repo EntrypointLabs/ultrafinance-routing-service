@@ -592,32 +592,51 @@ func (f *fakeWallet) ownership(c *gin.Context) {
 	c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "account_not_found", "message": "not found"}})
 }
 
-// TestAccountOwned checks the ownership call says yes only for the app's own customer wallet, no on a 404, and
-// errors on every other answer so callers refuse instead of guessing.
-func TestAccountOwned(t *testing.T) {
+// TestAccountOf checks the ownership call names the customer only for the app's own customer wallet, says no on a 404, reads an older reply without policy fields as no policy, decodes the tier, country and trading policy of a newer one, and errors on every other answer so callers refuse instead of guessing.
+func TestAccountOf(t *testing.T) {
 	ctx := context.Background()
 	c, f, req := setup(t)
-	owned, err := c.AccountOwned(ctx, 7, strings.ToLower(req.Account))
+	open := Trading{SpotEnabled: true, PerpsEnabled: true}
+	acct, owned, err := c.AccountOf(ctx, 7, strings.ToLower(req.Account))
 	require.NoError(t, err)
 	require.True(t, owned)
-	owned, err = c.AccountOwned(ctx, 8, req.Account)
+	require.Equal(t, Account{CustomerID: "0196c0de-0000-7000-8000-000000000001", Trading: open}, acct, "an older wallet reply means no policy")
+	_, owned, err = c.AccountOf(ctx, 8, req.Account)
 	require.NoError(t, err)
 	require.False(t, owned, "another app's customer")
-	owned, err = c.AccountOwned(ctx, 7, "0x0000000000000000000000000000000000000001")
+	_, owned, err = c.AccountOf(ctx, 7, "0x0000000000000000000000000000000000000001")
 	require.NoError(t, err)
 	require.False(t, owned)
-	owned, err = c.AccountOwned(ctx, 0, req.Account)
+	_, owned, err = c.AccountOf(ctx, 0, req.Account)
 	require.NoError(t, err)
 	require.False(t, owned, "no app is never asked about")
 
+	f.replies = []func(*gin.Context){func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"customer_id": "c1", "address": req.Account, "tier": 2, "country": "NG", "trading": gin.H{
+			"spot_enabled": true, "perps_enabled": false, "max_leverage": "20", "leverage_caps": gin.H{"crypto": "50"}, "blocked": "perps", "venue_pins": gin.H{"perps": "phoenix"},
+		}})
+	}}
+	acct, owned, err = c.AccountOf(ctx, 7, req.Account)
+	require.NoError(t, err)
+	require.True(t, owned)
+	require.Equal(t, Account{CustomerID: "c1", Tier: 2, Country: "NG", Trading: Trading{
+		SpotEnabled: true, MaxLeverage: "20", LeverageCaps: map[string]string{"crypto": "50"}, Blocked: BlockedPerps, VenuePins: map[string]string{ProductPerps: "phoenix"},
+	}}, acct)
+	f.replies = []func(*gin.Context){func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"customer_id": "c1", "tier": 1, "country": nil, "trading": gin.H{"spot_enabled": true, "perps_enabled": true, "max_leverage": nil, "blocked": ""}})
+	}}
+	acct, _, err = c.AccountOf(ctx, 7, req.Account)
+	require.NoError(t, err)
+	require.Equal(t, Account{CustomerID: "c1", Tier: 1, Trading: open}, acct, "nulls mean no country and no cap")
+
 	f.replies = []func(*gin.Context){refuse(http.StatusInternalServerError, "boom"), refuse(http.StatusInternalServerError, "boom"), refuse(http.StatusInternalServerError, "boom")}
-	_, err = c.AccountOwned(ctx, 7, req.Account)
+	_, _, err = c.AccountOf(ctx, 7, req.Account)
 	require.ErrorIs(t, err, venue.ErrUpstream)
 	f.replies = []func(*gin.Context){refuse(http.StatusForbidden, "forbidden")}
-	_, err = c.AccountOwned(ctx, 7, req.Account)
+	_, _, err = c.AccountOf(ctx, 7, req.Account)
 	require.ErrorIs(t, err, signer.ErrNotConfigured)
 	f.replies = []func(*gin.Context){func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{}) }}
-	_, err = c.AccountOwned(ctx, 7, req.Account)
+	_, _, err = c.AccountOf(ctx, 7, req.Account)
 	require.ErrorIs(t, err, venue.ErrUpstream, "a yes must name the customer")
 }
 

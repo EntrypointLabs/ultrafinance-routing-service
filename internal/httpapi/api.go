@@ -335,7 +335,7 @@ func (a *API) client(c *gin.Context) (venue.Client, error) {
 // @Security BearerAuth
 // @Security ApiKeyAuth
 // @Success 200 {object} VenuesResponse
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 503 {object} httperror.Response "API key check unavailable (auth_unavailable)"
@@ -394,7 +394,7 @@ type VenuesResponse struct {
 // @Success 200 {array} venue.Market
 // @Header 200 {string} X-Next-Cursor "Cursor of the next page; absent on the last page"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -455,7 +455,7 @@ func pageMarkets(ms []venue.Market, cursor string, limit int) ([]venue.Market, s
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Success 200 {object} venue.Market
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -490,7 +490,7 @@ func (a *API) market(c *gin.Context) {
 // @Param depth query int false "Levels per side, 1 to 500; defaults to 20" minimum(1)
 // @Success 200 {object} venue.OrderBook
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -529,7 +529,7 @@ func (a *API) orderBook(c *gin.Context) {
 // @Param limit query int false "Number of trades, 1 to 1000; defaults to 100" minimum(1)
 // @Success 200 {array} venue.Trade
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -579,7 +579,7 @@ func (a *API) trades(c *gin.Context) {
 // @Param limit query int false "Keep only the most recent this many candles"
 // @Success 200 {array} venue.Candle
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -645,7 +645,7 @@ func latestCandles(out []venue.Candle, limit int) []venue.Candle {
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
 // @Success 200 {object} venue.Ticker
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -679,7 +679,7 @@ func (a *API) ticker(c *gin.Context) {
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Success 200 {object} venue.AccountState
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -713,7 +713,7 @@ func (a *API) accountState(c *gin.Context) {
 // @Param account path string true "Account (wallet address) the caller is allowed to act on"
 // @Success 200 {array} venue.Order
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -749,7 +749,7 @@ func (a *API) openOrders(c *gin.Context) {
 // @Param limit query int false "Number of orders, 1 to 1000; defaults to 100" minimum(1)
 // @Success 200 {array} venue.Order
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -785,7 +785,7 @@ func (a *API) orderHistory(c *gin.Context) {
 // @Param limit query int false "Number of fills, 1 to 1000; defaults to 100" minimum(1)
 // @Success 200 {array} venue.Fill
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -835,7 +835,7 @@ func (a *API) fills(c *gin.Context) {
 // @Param request body venue.PlaceOrderRequest true "Order to price"
 // @Success 200 {object} venue.Quote
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 422 {object} httperror.Response "Venue rejected the order (rejected), the account holds too little (insufficient_funds), or the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing)"
@@ -895,7 +895,7 @@ func (a *API) quote(c *gin.Context) {
 // @Success 200 {object} venue.OrderResult
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, or agent_daily_limit_exceeded when the order would pass the agent's daily limit"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
@@ -956,7 +956,7 @@ func (a *API) place(ctx context.Context, vc venue.Client, c *gin.Context, req ve
 // @Success 200 {object} venue.OrderResult
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
@@ -1011,7 +1011,7 @@ func (a *API) cancelOrder(c *gin.Context) {
 // @Success 207 {object} PartialResponse "Some cancels failed"
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
-// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
+// @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"

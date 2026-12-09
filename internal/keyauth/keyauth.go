@@ -22,6 +22,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/vendoring"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/wallet"
 )
 
 // These are the error codes callers see, how long answers are cached, the cache size, the principal prefix of a key,
@@ -34,7 +35,7 @@ const (
 	PrincipalPrefix       = "apikey|"
 	keyPassTTL            = 30 * time.Second
 	keyRefusalTTL         = 5 * time.Second
-	ownerPassTTL          = 60 * time.Second
+	ownerPassTTL          = 30 * time.Second
 	ownerRefusalTTL       = 10 * time.Second
 	maxCacheEntries       = 10_000
 	modeLive              = "live"
@@ -50,9 +51,18 @@ type KeyVerifier interface {
 	Verify(ctx context.Context, req apikey.Request) (Key, error)
 }
 
-// AccountOwners tells whether an address is a wallet of one of an app's customers, as the wallet client does.
+// Account is what the wallet service says about the customer behind an account: their tier, country and trading policy.
+type Account = wallet.Account
+
+// AccountOwners tells whether an address is a wallet of one of an app's customers and what that customer may trade, as the wallet client does.
 type AccountOwners interface {
-	AccountOwned(ctx context.Context, appID int, address string) (bool, error)
+	AccountOf(ctx context.Context, appID int, address string) (Account, bool, error)
+}
+
+// ownerResult is a cached ownership check: the customer behind the account, or that it is not the app's.
+type ownerResult struct {
+	account Account
+	owned   bool
 }
 
 // callerKey is the private key a signed-in API key caller is saved under on a request.
@@ -70,7 +80,7 @@ type Authenticator struct {
 	owners   AccountOwners
 	log      *zap.Logger
 	verified *ttlCache[keyResult]
-	owned    *ttlCache[bool]
+	owned    *ttlCache[ownerResult]
 }
 
 // New returns an authenticator; a nil keys answers every API key 503 and a nil owners every key's account check 503.
@@ -80,7 +90,7 @@ func New(keys KeyVerifier, owners AccountOwners, log *zap.Logger) *Authenticator
 		owners:   owners,
 		log:      cmp.Or(log, zap.NewNop()),
 		verified: newTTLCache[keyResult](maxCacheEntries),
-		owned:    newTTLCache[bool](maxCacheEntries),
+		owned:    newTTLCache[ownerResult](maxCacheEntries),
 	}
 }
 
@@ -128,11 +138,20 @@ func (c Caller) Allow(scope string) error {
 func (c Caller) Authorize(ctx context.Context, account string) error {
 	switch {
 	case c.Key != nil:
-		return c.owners.owns(ctx, c.Key.AppID, account)
+		_, err := c.owners.account(ctx, c.Key.AppID, account)
+		return err
 	case c.Claims != nil && c.Claims.CanActOn(account):
 		return nil
 	}
 	return auth.ErrForbidden
+}
+
+// Account returns the customer behind an account of the key's own business with their tier, country and trading policy, from the same cached answer Authorize uses; it refuses as Authorize does, and a caller without a key has none.
+func (c Caller) Account(ctx context.Context, account string) (Account, error) {
+	if c.Key == nil {
+		return Account{}, auth.ErrForbidden
+	}
+	return c.owners.account(ctx, c.Key.AppID, account)
 }
 
 // live reports whether a key is a live key; anything that is not clearly live counts as a test key.
@@ -241,33 +260,33 @@ func (a *Authenticator) result(r keyResult) (Caller, error) {
 	return Caller{Key: r.key, owners: a}, nil
 }
 
-// owns checks account is a wallet of one of app appID's customers, using the cache.
-func (a *Authenticator) owns(ctx context.Context, appID int, account string) error {
+// account returns the customer of app appID behind account, using the cache, or auth.ErrForbidden when it is not theirs.
+func (a *Authenticator) account(ctx context.Context, appID int, account string) (Account, error) {
 	if account == "" || len(account) > maxAccountLen {
-		return auth.ErrForbidden
+		return Account{}, auth.ErrForbidden
 	}
 	if a == nil || a.owners == nil {
-		return unavailable(nil)
+		return Account{}, unavailable(nil)
 	}
 	id := strconv.Itoa(appID) + "|" + account
-	ok, hit := a.owned.get(id)
+	r, hit := a.owned.get(id)
 	if !hit {
-		var err error
-		ok, err = a.owners.AccountOwned(ctx, appID, account)
+		acct, owned, err := a.owners.AccountOf(ctx, appID, account)
 		if err != nil {
 			a.log.Error("account ownership check unavailable; refusing the request", zap.Error(err), zap.Int("app_id", appID))
-			return unavailable(err)
+			return Account{}, unavailable(err)
 		}
+		r = ownerResult{account: acct, owned: owned}
 		ttl := ownerRefusalTTL
-		if ok {
+		if owned {
 			ttl = ownerPassTTL
 		}
-		a.owned.put(id, ok, ttl)
+		a.owned.put(id, r, ttl)
 	}
-	if !ok {
-		return auth.ErrForbidden
+	if !r.owned {
+		return Account{}, auth.ErrForbidden
 	}
-	return nil
+	return r.account, nil
 }
 
 // logger returns the authenticator's logger, or a no-op one on a nil authenticator.
