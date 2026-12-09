@@ -154,7 +154,26 @@ Venue `phoenix`, package `pkg/phoenix`. Phoenix perpetuals on Solana.
 
 - Markets, leverage tiers and accounts come from Phoenix's API, which also builds order instructions. Before signing, the place-order instruction is decoded and its side, size, price bound, reduce-only flag and market compared with the request; target leverage is capped at `PHOENIX_MAX_LEVERAGE`, and any Phoenix instruction the order does not need is refused. Slippage, compute unit price and SOL spend are capped.
 - Take-profit and stop-loss go leg by leg as `greaterTrigger` and `lessTrigger` (`ConditionalTriggerRequest`, never the deprecated `tpSl`), priced in ticks by us: the trigger rounded as `order_price_to_ticks` rounds the closing side, a take-profit as a limit at its trigger, a stop-loss as an IOC exactly `PHOENIX_MAX_SLIPPAGE` past its trigger. A limit order with legs goes to `/v1/ix/place-isolated-limit-order-with-conditionals` and returns one `place_limit_order_with_conditionals` (reduce-only with legs is refused); a market order sends `sizePercent` 100. Every returned leg must be one we sent, once, unchanged. Phoenix's server handling of these per-leg fields is read from rise-public's request types only and must be confirmed on one small live order before release.
-- A cancel's transaction may hold only the one `cancel_conditional_order` asked for, on one of the wallet's own trader accounts.
+- Order ids. A resting limit order's id is its decimal order sequence number, the same value OpenOrders, OrderHistory and Fills show (a bid's has the top bit set, as Phoenix sends it). A trigger order's id is `cond:<index>:<greater_than|less_than>`. In cancel-all results, a conditional order is named by the trader state's `conditionalTakeProfitId` or `conditionalStopLossId`.
+- Cancelling a trigger order goes through `/v1/ix/cancel-conditional-order`. The transaction may hold only the one `cancel_conditional_order` asked for, on one of the wallet's own trader accounts.
+- Resting cancels and cancel-all are built here from `cancel_orders.rs`, as Deposit and Withdraw are. Each sends no request to an instruction builder.
+  - The trader state is read first. It gives the subaccount that holds each order and the order's `priceTicks`; CancelId is the `priceTicks` and sequence number with a zero node pointer.
+  - The market's orderbook and spline come from `/v1/view/exchange/market/{symbol}`. The spline must be the PDA `["spline", orderbook]`.
+  - The perp asset map and trader index accounts come from the checked exchange keys.
+- A resting cancel sends one `cancel_orders_by_id` on that subaccount's trader account. If the order is not in the trader state, the answer is 404 and nothing is sent, so a repeat cancel under a new Idempotency-Key cannot act twice. A repeat under the same key replays the stored answer.
+- Cancel-all sends one transaction per subaccount and market that has something open.
+  - It is `cancel_all` when the group has only resting orders.
+  - It is `cancel_all_plus_conditional` when the group also has conditional orders. That instruction is the cancel-all accounts plus the `["conditional_orders", trader account]` PDA, as `CancelAllPlusConditional` in `rust/ix/src/cpi.rs` writes it.
+  - The source does not show whether `cancel_all_plus_conditional` stays on one market. So when a symbol is given and the same subaccount also has conditional orders on another market, those conditional orders are left alone and reported as 501 legs. Its resting orders are still cancelled with `cancel_all`.
+  - Legacy `place_stop_loss` triggers are not touched; routing never places them.
+  - There is one result per order. A failed transaction leaves its orders without a status and joins its error, so a partial run answers 207.
+- Every built cancel is checked before signing. It must carry exactly the expected tag and data, and only the wallet may sign. The trader account must be the expected one of the wallet's own, and writable. The orderbook must be the expected market's, and for `cancel_all_plus_conditional` the last account must be that trader account's conditional orders PDA.
+- A stop order (`type: stop`, `triggerPrice`, optional `price`) closes part or all of an open position. It is built by `/v1/ix/place-position-conditional-order` as one `place_position_conditional_order`.
+  - It goes on the one subaccount whose position the stop's side closes: a sell stop below the trigger for a long, a buy stop above it for a short. It is refused when no subaccount, or more than one, holds such a position, or when the size is larger than the position.
+  - `numBaseLots` is the size. The single leg is priced in ticks here. With `price` it is a limit at that price; without it, an IOC at the order's slippage past the trigger.
+  - Before signing, the instruction must be on that trader account, carry exactly that leg and size, and come with nothing but an optional `create_conditional_orders_account`.
+  - A stop spends no USDC and carries a reduce-only `signer.TradeInfo`.
+- Phoenix has no order-modify instruction in rise-public or the docs; only cancel and place again.
 - Deposit and Withdraw build their instructions locally from `/v1/view/exchange/keys`, checking the global config, vault and trader index accounts against their derivations. Withdraw first requires a healthy, safe cross-margin account and at most its withdrawable collateral, and allows one SPL approval of exactly the amount to the Ember state.
 - Trader-state margins arrive as `Decimal` objects `{value, decimals, ui}`; value and decimals are read exactly and `ui` never. A missing or odd number, an unknown risk state or tier, or a subaccount with `marginError` fails AccountState and Withdraw rather than count as zero.
 - Display reads share `venue.Cache`: the market list for `PHOENIX_CATALOG_TTL`, the all-market stats and each listed market's order book for `PHOENIX_READ_TTL`, so many tickers, the stream pollers and the catalogue sync cost one upstream call per TTL. Order pricing reads the order book and market fresh. Order history and fills answer an empty list when Phoenix returns 404 for a wallet it has never seen.
@@ -175,6 +194,8 @@ Program ids, PDA seeds, discriminators and instruction layouts (`program.go`, `o
 - `rust/ix/src/ember_deposit.rs`, `ember_withdraw.rs` (the Ember USDC conversion program)
 - `rust/ix/src/create_ata.rs`, `spl_approve.rs`, `order_packet.rs`, `transfer_collateral.rs`
 - `rust/ix/src/conditional_order.rs`: conditional order and `place_limit_order_with_conditionals` accounts and data
+- `rust/ix/src/cancel_orders.rs`, `rust/ix/src/types.rs` (`CancelId`, `FifoOrderId`), `rust/ix/src/cpi.rs` (`CancelAllPlusConditional`), `rust/ix/src/constants.rs` (`get_conditional_orders_address`, `get_spline_collection_address`); tags checked against `ts/src/generated/programMetadata.ts`
+- `rust/types/src/trader.rs`: `priceTicks` on open orders and the conditional trigger rows
 - `rust/types/src/ix.rs` and `ts/src/api/orders/types.ts`: `ConditionalTriggerRequest`, `greaterTrigger`, `lessTrigger`, `sizePercent`
 - `rust/core/src/order_tickets.rs`: `order_kind_api_string`; `rust/math/src/market_math.rs`: `order_price_to_ticks` rounding
 - `rust/core/src/tx_builder.rs`: `build_deposit_funds`, `build_withdraw_funds_base_units`, `build_register_trader`

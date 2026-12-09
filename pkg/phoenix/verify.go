@@ -86,11 +86,10 @@ func (c *Client) expectedOrder(req venue.PlaceOrderRequest, body placeOrderBody,
 		want.side = sideAsk
 	}
 	size, _ := new(big.Rat).SetString(body.Quantity.String())
-	lots := new(big.Rat).Mul(size, pow10(m.BaseLotsDecimals))
-	if !lots.IsInt() || !lots.Num().IsUint64() {
-		return orderExpectation{}, fmt.Errorf("%w: size must be a whole number of %s lots", venue.ErrInvalidOrder, lotSize(m.BaseLotsDecimals))
+	var err error
+	if want.baseLots, err = baseLots(size, m); err != nil {
+		return orderExpectation{}, err
 	}
-	want.baseLots = lots.Num().Uint64()
 	lev, _ := new(big.Rat).SetString(body.TargetLeverage.String())
 	want.maxLeverageBps = ceilUint(lev.Mul(lev, big.NewRat(leverageBpsPerX, 1)))
 	if body.Price != nil {
@@ -104,16 +103,15 @@ func (c *Client) expectedOrder(req venue.PlaceOrderRequest, body placeOrderBody,
 	if req.TakeProfit == "" && req.StopLoss == "" {
 		return want, nil
 	}
-	maxSlip, ok := parseDecimal(c.cfg.MaxSlippage)
-	if !ok || maxSlip.Sign() <= 0 || maxSlip.Cmp(big.NewRat(1, 1)) >= 0 {
-		return orderExpectation{}, fmt.Errorf("%w: phoenix max slippage must be in (0,1)", venue.ErrNotConfigured)
+	maxSlip, err := c.maxSlippage()
+	if err != nil {
+		return orderExpectation{}, err
 	}
 	closing := venue.Sell
 	if req.Side == venue.Sell {
 		closing = venue.Buy
 	}
 	tp, sl := want.legDirections()
-	var err error
 	if want.takeProfit, err = bracketLeg(req.TakeProfit, tp, closing, nil, m); err != nil {
 		return orderExpectation{}, err
 	}
@@ -121,6 +119,15 @@ func (c *Client) expectedOrder(req venue.PlaceOrderRequest, body placeOrderBody,
 		return orderExpectation{}, err
 	}
 	return want, nil
+}
+
+// baseLots turns a size in units into whole base lots of the market, refusing a size that is not a whole number of lots.
+func baseLots(size *big.Rat, m MarketConfig) (uint64, error) {
+	lots := new(big.Rat).Mul(size, pow10(m.BaseLotsDecimals))
+	if !lots.IsInt() || !lots.Num().IsUint64() {
+		return 0, fmt.Errorf("%w: size must be a whole number of %s lots", venue.ErrInvalidOrder, lotSize(m.BaseLotsDecimals))
+	}
+	return lots.Num().Uint64(), nil
 }
 
 // bracketLeg works out the leg we send for a requested take-profit or stop-loss price, or nil when none was requested:

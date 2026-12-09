@@ -67,3 +67,20 @@ func (c *Client) Name() venue.Name { return venue.Phoenix }
 
 // This line makes the build fail if Client stops meeting the shared venue interface.
 var _ venue.Client = (*Client)(nil)
+
+// Capabilities reports what Phoenix supports: limit, market and stop orders, cancels, history and collateral moves, but no order modify.
+func (c *Client) Capabilities() venue.Capabilities {
+	return venue.Capabilities{
+		OrderTypes:         []venue.OrderType{venue.LimitOrder, venue.MarketOrder, venue.StopOrder},
+		TimeInForce:        []venue.TimeInForce{venue.GTC, venue.ALO},
+		Leverage:           true,
+		TakeProfitStopLoss: true,
+		ReduceOnly:         true,
+		CancelOrder:        true,
+		CancelAll:          true,
+		OpenOrders:         true,
+		OrderHistory:       true,
+		Fills:              true,
+		Collateral:         true,
+	}
+}

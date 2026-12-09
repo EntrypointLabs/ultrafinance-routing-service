@@ -137,15 +137,44 @@ func (c *traderCapabilities) onboarded() bool {
 		v.RiskReducingTrade.Immediate && v.DepositCollateral.Immediate && v.WithdrawCollateral.Immediate
 }
 
-// subaccountSnapshot holds the collateral, margin, orders and positions of one subaccount; Phoenix leaves margin out
-// and sets marginError when it cannot work the margin out.
+// subaccountSnapshot holds one subaccount's collateral, margin, orders, trigger orders and positions; Phoenix sets marginError instead of margin when it cannot work the margin out.
 type subaccountSnapshot struct {
 	SubaccountIndex int                `json:"subaccountIndex"`
 	Collateral      string             `json:"collateral"`
 	Margin          *traderMargin      `json:"margin"`
 	MarginError     *string            `json:"marginError"`
 	Orders          []marketOrders     `json:"orders"`
+	Triggers        []marketTriggers   `json:"triggers"`
 	Positions       []positionSnapshot `json:"positions"`
+}
+
+// marketTriggers lists a subaccount's conditional take-profit and stop-loss orders on one market, as TraderStateTriggerSnapshot in rust/types/src/trader.rs names them.
+type marketTriggers struct {
+	Symbol                        string                  `json:"symbol"`
+	ConditionalTakeProfitTriggers []conditionalTakeProfit `json:"conditionalTakeProfitTriggers"`
+	ConditionalStopLossTriggers   []conditionalStopLoss   `json:"conditionalStopLossTriggers"`
+}
+
+// conditionalTakeProfit is one conditional take-profit row of the trader state.
+type conditionalTakeProfit struct {
+	ID string `json:"conditionalTakeProfitId"`
+}
+
+// conditionalStopLoss is one conditional stop-loss row of the trader state.
+type conditionalStopLoss struct {
+	ID string `json:"conditionalStopLossId"`
+}
+
+// ids returns the identifiers of every conditional order on the market.
+func (t marketTriggers) ids() []string {
+	out := make([]string, 0, len(t.ConditionalTakeProfitTriggers)+len(t.ConditionalStopLossTriggers))
+	for _, tp := range t.ConditionalTakeProfitTriggers {
+		out = append(out, tp.ID)
+	}
+	for _, sl := range t.ConditionalStopLossTriggers {
+		out = append(out, sl.ID)
+	}
+	return out
 }
 
 // These are the risk states and tiers rust/types/src/market.rs RiskState and RiskTier serialise to.
@@ -284,6 +313,7 @@ type stateOrder struct {
 	OrderSequenceNumber string `json:"orderSequenceNumber"`
 	Side                string `json:"side"`
 	OrderType           string `json:"orderType"`
+	PriceTicks          string `json:"priceTicks"`
 	PriceUSD            string `json:"priceUsd"`
 	SizeRemainingLots   string `json:"sizeRemainingLots"`
 	InitialSizeLots     string `json:"initialSizeLots"`
@@ -385,6 +415,18 @@ type placeOrderBody struct {
 // enhancedResponse is the Phoenix reply that carries the instructions for a new order.
 type enhancedResponse struct {
 	Instructions []apiInstruction `json:"instructions"`
+}
+
+// positionConditionalBody is the request that asks Phoenix to build a trigger order on an open position, as PlacePositionConditionalOrderRequest in rust/types/src/ix.rs names it.
+type positionConditionalBody struct {
+	Authority             string              `json:"authority"`
+	TraderPDAIndex        int                 `json:"traderPdaIndex"`
+	TraderSubaccountIndex int                 `json:"traderSubaccountIndex"`
+	IsIsolated            bool                `json:"isIsolated"`
+	Symbol                string              `json:"symbol"`
+	GreaterTrigger        *conditionalTrigger `json:"greaterTrigger,omitempty"`
+	LessTrigger           *conditionalTrigger `json:"lessTrigger,omitempty"`
+	NumBaseLots           uint64              `json:"numBaseLots"`
 }
 
 // cancelConditionalBody is the request sent to Phoenix to cancel a trigger order.

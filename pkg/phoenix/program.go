@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"slices"
 
 	sol "github.com/gagliardetto/solana-go"
 
@@ -29,6 +30,8 @@ const (
 	seedState              = "state"
 	seedGlobalTraderIndex  = "global_trader_index"
 	seedActiveTraderBuffer = "active_trader_buffer"
+	seedSpline             = "spline"
+	seedConditionalOrders  = "conditional_orders"
 )
 
 // These are the one-byte instruction tags of the SPL programs, from rust/ix/src/create_ata.rs and spl_approve.rs.
@@ -42,6 +45,9 @@ const (
 	crossMarginSubaccount  = 0
 	crossMarginMaxPosition = 128
 )
+
+// maxCancelIDs is the most orders one cancel_orders_by_id may name, MAX_CANCEL_ORDER_IDS in rust/ix/src/cancel_orders.rs.
+const maxCancelIDs = 100
 
 // bpsDenominator is how many basis points make a whole, BasisPoints::DENOMINATOR in rust/math/src/quantities/types.rs.
 const bpsDenominator = 10_000
@@ -73,6 +79,9 @@ var (
 	discPlaceAttachedConditional   = discriminator("place_attached_conditional_order")
 	discPlacePositionConditional   = discriminator("place_position_conditional_order")
 	discCancelConditionalOrder     = discriminator("cancel_conditional_order")
+	discCancelOrdersByID           = discriminator("cancel_orders_by_id")
+	discCancelAll                  = discriminator("cancel_all")
+	discCancelAllPlusConditional   = discriminator("cancel_all_plus_conditional")
 	discEmberDeposit               = discriminator("deposit")
 	discEmberWithdraw              = discriminator("withdraw")
 )
@@ -283,5 +292,73 @@ func (p programAddresses) withdrawIxs(trader, traderAccount sol.PublicKey, k exc
 		createATAIdempotentIx(trader, trader, p.usdcMint),
 		p.withdrawFundsIx(trader, traderAccount, k, amount),
 		p.emberWithdrawIx(trader, k.canonicalMint, amount),
+	}
+}
+
+// marketKeys are a market's orderbook and spline collection accounts, which every cancel instruction names.
+type marketKeys struct {
+	orderbook sol.PublicKey
+	spline    sol.PublicKey
+}
+
+// cancelID names one resting order by its price in ticks and sequence number, as CancelId in rust/ix/src/types.rs.
+type cancelID struct {
+	priceTicks uint64
+	sequence   uint64
+}
+
+// conditionalOrdersAddress works out a trader account's conditional orders account, seeds "conditional_orders" and the trader account.
+func conditionalOrdersAddress(program, traderAccount sol.PublicKey) sol.PublicKey {
+	return pda(program, []byte(seedConditionalOrders), traderAccount[:])
+}
+
+// cancelOrderAccounts lists the accounts of every cancel instruction, as build_cancel_order_accounts in cancel_orders.rs orders them.
+func (p programAddresses) cancelOrderAccounts(trader, traderAccount sol.PublicKey, k exchangeKeys, m marketKeys) []solana.AccountMeta {
+	accounts := append(p.logAndGlobal(true),
+		meta(trader, true, false),
+		meta(traderAccount, false, true),
+		meta(k.perpAssetMap, false, true),
+	)
+	accounts = append(accounts, writableKeys(k.globalTraderIndex)...)
+	accounts = append(accounts, writableKeys(k.activeTraderBuffer)...)
+	return append(accounts, meta(m.orderbook, false, true), meta(m.spline, false, true))
+}
+
+// cancelOrdersByIDData is cancel_orders_by_id's data: the tag, a u32 count, then each CancelId as a zero u32 node pointer and two u64s.
+func cancelOrdersByIDData(ids []cancelID) []byte {
+	data := binary.LittleEndian.AppendUint32(discCancelOrdersByID[:], uint32(len(ids)))
+	for _, id := range ids {
+		data = binary.LittleEndian.AppendUint32(data, 0)
+		data = binary.LittleEndian.AppendUint64(data, id.priceTicks)
+		data = binary.LittleEndian.AppendUint64(data, id.sequence)
+	}
+	return data
+}
+
+// cancelOrdersByIDIx cancels the named resting orders of one trader account in one market, as create_cancel_orders_by_id_ix does.
+func (p programAddresses) cancelOrdersByIDIx(trader, traderAccount sol.PublicKey, k exchangeKeys, m marketKeys, ids []cancelID) solana.Instruction {
+	return solana.Instruction{
+		ProgramID: p.program.String(),
+		Accounts:  p.cancelOrderAccounts(trader, traderAccount, k, m),
+		Data:      cancelOrdersByIDData(ids),
+	}
+}
+
+// cancelAllIx cancels every resting order of one trader account in one market, as create_cancel_all_ix does.
+func (p programAddresses) cancelAllIx(trader, traderAccount sol.PublicKey, k exchangeKeys, m marketKeys) solana.Instruction {
+	return solana.Instruction{
+		ProgramID: p.program.String(),
+		Accounts:  p.cancelOrderAccounts(trader, traderAccount, k, m),
+		Data:      slices.Clone(discCancelAll[:]),
+	}
+}
+
+// cancelAllPlusConditionalIx is cancel_all with the trader's conditional orders account added last, as CancelAllPlusConditional in rust/ix/src/cpi.rs writes it.
+func (p programAddresses) cancelAllPlusConditionalIx(trader, traderAccount sol.PublicKey, k exchangeKeys, m marketKeys) solana.Instruction {
+	accounts := append(p.cancelOrderAccounts(trader, traderAccount, k, m), meta(conditionalOrdersAddress(p.program, traderAccount), false, true))
+	return solana.Instruction{
+		ProgramID: p.program.String(),
+		Accounts:  accounts,
+		Data:      slices.Clone(discCancelAllPlusConditional[:]),
 	}
 }

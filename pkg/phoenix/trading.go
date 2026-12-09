@@ -182,11 +182,20 @@ func (c *Client) buildPlaceBody(req venue.PlaceOrderRequest) (placeOrderBody, st
 	return placeOrderBody{}, "", fmt.Errorf("%w: order type %q", venue.ErrInvalidOrder, req.Type)
 }
 
-// slippage returns the allowed price slippage for an order, using the default and refusing anything over the max.
-func (c *Client) slippage(requested string) (*big.Rat, error) {
+// maxSlippage returns the configured most slippage an order may allow, which must lie strictly between 0 and 1.
+func (c *Client) maxSlippage() (*big.Rat, error) {
 	maxSlip, ok := parseDecimal(c.cfg.MaxSlippage)
 	if !ok || maxSlip.Sign() <= 0 || maxSlip.Cmp(big.NewRat(1, 1)) >= 0 {
 		return nil, fmt.Errorf("%w: phoenix max slippage must be in (0,1)", venue.ErrNotConfigured)
+	}
+	return maxSlip, nil
+}
+
+// slippage returns the allowed price slippage for an order, using the default and refusing anything over the max.
+func (c *Client) slippage(requested string) (*big.Rat, error) {
+	maxSlip, err := c.maxSlippage()
+	if err != nil {
+		return nil, err
 	}
 	v, ok := parseDecimal(cmp.Or(strings.TrimSpace(requested), c.cfg.DefaultSlippage))
 	if !ok || v.Sign() < 0 {
@@ -306,9 +315,9 @@ func (c *Client) planOrder(ctx context.Context, req venue.PlaceOrderRequest, bod
 	return m, want, nil
 }
 
-// SpendUSD returns the most USDC an opening order can move, its full notional at its limit price or a market order's worst price, whatever the leverage; a reduce-only order spends nothing.
+// SpendUSD returns the most USDC an opening order can move, its full notional at its limit price or a market order's worst price, whatever the leverage; a reduce-only or stop order spends nothing.
 func (c *Client) SpendUSD(ctx context.Context, req venue.PlaceOrderRequest) (string, error) {
-	if req.ReduceOnly {
+	if req.ReduceOnly || req.Type == venue.StopOrder {
 		return "0", nil
 	}
 	body, _, err := c.buildPlaceBody(req)
@@ -322,8 +331,11 @@ func (c *Client) SpendUSD(ctx context.Context, req venue.PlaceOrderRequest) (str
 	return orderNotional(want, m)
 }
 
-// PlaceOrder asks Phoenix to build an order, checks the returned order matches the request, then signs and sends it on Solana.
+// PlaceOrder asks Phoenix to build an order, or a stop order on an open position, checks the returned order matches the request, then signs and sends it on Solana.
 func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
+	if req.Type == venue.StopOrder {
+		return c.placeStop(ctx, req)
+	}
 	body, path, err := c.buildPlaceBody(req)
 	if err != nil {
 		return venue.OrderResult{}, err
@@ -457,64 +469,4 @@ func (c *Client) toInstructions(authority string, in []apiInstruction) ([]solana
 		out = append(out, solana.Instruction{ProgramID: ix.ProgramID, Accounts: metas, Data: data})
 	}
 	return out, nil
-}
-
-// cancelRequest reads a trigger order id of the form cond:index:direction and builds the cancel request.
-func (c *Client) cancelRequest(req venue.CancelOrderRequest) (cancelConditionalBody, error) {
-	parts := strings.Split(req.OrderID, ":")
-	if len(parts) != 3 || parts[0] != "cond" {
-		return cancelConditionalBody{}, fmt.Errorf("%w: phoenix exposes no REST builder for cancelling resting limit orders; use cond:<index>:<greater_than|less_than>", venue.ErrUnsupported)
-	}
-	idx, err := strconv.ParseUint(parts[1], 10, 31)
-	if err != nil {
-		return cancelConditionalBody{}, fmt.Errorf("%w: conditional order index must be a non-negative integer", venue.ErrInvalidOrder)
-	}
-	if parts[2] != directionGreater && parts[2] != directionLess {
-		return cancelConditionalBody{}, fmt.Errorf("%w: execution direction must be %s or %s", venue.ErrInvalidOrder, directionGreater, directionLess)
-	}
-	return cancelConditionalBody{
-		Authority:             req.Account,
-		TraderPDAIndex:        c.cfg.TraderPDAIndex,
-		Symbol:                baseSymbol(req.Symbol),
-		ConditionalOrderIndex: int(idx),
-		ExecutionDirection:    parts[2],
-		IsIsolated:            true,
-	}, nil
-}
-
-// CancelOrder cancels a trigger order with Phoenix's instructions, after checking they cancel only that order.
-func (c *Client) CancelOrder(ctx context.Context, req venue.CancelOrderRequest) (venue.OrderResult, error) {
-	if req.Account == "" || req.Symbol == "" {
-		return venue.OrderResult{}, fmt.Errorf("%w: account and symbol required", venue.ErrInvalidOrder)
-	}
-	body, err := c.cancelRequest(req)
-	if err != nil {
-		return venue.OrderResult{}, err
-	}
-	if c.sol == nil {
-		return venue.OrderResult{}, fmt.Errorf("%w: phoenix solana client", venue.ErrNotConfigured)
-	}
-	var res []apiInstruction
-	if err := c.post(ctx, "/v1/ix/cancel-conditional-order", body, &res); err != nil {
-		return venue.OrderResult{}, err
-	}
-	ixs, err := c.toInstructions(req.Account, res)
-	if err != nil {
-		return venue.OrderResult{}, err
-	}
-	if err := c.verifyCancel(req.Account, ixs, uint64(body.ConditionalOrderIndex)); err != nil {
-		return venue.OrderResult{}, err
-	}
-	return c.send(ctx, req.Account, ixs, c.policy(req.Account), venue.OrderResult{
-		Venue:    venue.Phoenix,
-		Symbol:   baseSymbol(req.Symbol),
-		OrderID:  req.OrderID,
-		ClientID: req.ClientID,
-		Status:   statusCancelSubmit,
-	})
-}
-
-// CancelAll is not supported on Phoenix and always returns an error.
-func (c *Client) CancelAll(ctx context.Context, account, symbol string) ([]venue.OrderResult, error) {
-	return nil, fmt.Errorf("%w: phoenix exposes no REST cancel-all builder", venue.ErrUnsupported)
 }

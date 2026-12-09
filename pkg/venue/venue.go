@@ -34,10 +34,10 @@ const (
 	Sell Side = "sell"
 )
 
-// OrderType says whether an order has a set price or takes the current market price.
+// OrderType says whether an order has a set price, takes the current market price or waits for a trigger price.
 type OrderType string
 
-// These are the supported order types: limit, market, and stop, which waits for its trigger price before it trades.
+// These are the supported order types: limit, market, and stop, which waits for TriggerPrice and then trades at Price when set and otherwise at the market.
 const (
 	LimitOrder  OrderType = "limit"
 	MarketOrder OrderType = "market"

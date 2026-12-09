@@ -416,12 +416,10 @@ func TestEndToEnd(t *testing.T) {
 			_, err = c.CancelOrder(ctx, venue.CancelOrderRequest{Account: f.authority, Symbol: "SOL", OrderID: id})
 			assert.ErrorIs(t, err, venue.ErrInvalidOrder, id)
 		}
-		for _, id := range []string{"77", "sl:greater_than"} {
+		for _, id := range []string{"cond:3", "sl:greater_than", "-1", "1.5"} {
 			_, err = c.CancelOrder(ctx, venue.CancelOrderRequest{Account: f.authority, Symbol: "SOL", OrderID: id})
-			assert.ErrorIs(t, err, venue.ErrUnsupported, id)
+			assert.ErrorIs(t, err, venue.ErrInvalidOrder, id)
 		}
-		_, err = c.CancelAll(ctx, f.authority, "SOL")
-		assert.True(t, errors.Is(err, venue.ErrUnsupported))
 	})
 }
 
@@ -1916,4 +1914,334 @@ func TestCandleIntervalAndRateLimit(t *testing.T) {
 	}})
 	_, err = c.Candles(context.Background(), venue.CandleRequest{Symbol: "SOL", Interval: "7q"})
 	require.ErrorIs(t, err, venue.ErrInvalidOrder)
+}
+
+// bookFixture is a wallet with resting and conditional orders on two subaccounts, served by a fake Phoenix.
+type bookFixture struct {
+	fixture
+	p      programAddresses
+	k      exchangeKeys
+	sol    marketKeys
+	eth    marketKeys
+	state  string
+	routes []route
+}
+
+// newBookFixture serves a wallet whose subaccount 0 rests an ask on SOL and whose subaccount 3 rests a bid and holds conditional orders on SOL and ETH.
+func newBookFixture(t *testing.T) bookFixture {
+	t.Helper()
+	b := bookFixture{fixture: newFixture(t)}
+	b.p, b.k = localnetAddresses(t)
+	market := func(symbol string) (marketKeys, route) {
+		book := sol.NewWallet().PublicKey()
+		m := marketKeys{orderbook: book, spline: pda(b.p.program, []byte(seedSpline), book[:])}
+		body := fmt.Sprintf(`{"symbol":%q,"marketPubkey":%q,"splinePubkey":%q,"tickSize":100,"baseLotsDecimals":2}`, symbol, book, m.spline)
+		return m, route{method: http.MethodGet, path: "/v1/view/exchange/market/" + symbol, body: body}
+	}
+	var solRoute, ethRoute route
+	b.sol, solRoute = market("SOL")
+	b.eth, ethRoute = market("ETH")
+	b.state = `{"authority":"x","traderPdaIndex":0,"slot":1,"snapshot":{"subaccounts":[` +
+		`{"subaccountIndex":0,"collateral":"1","orders":[{"symbol":"SOL","orders":[{"orderSequenceNumber":"77","side":"ask","orderType":"limit","priceTicks":"11000","priceUsd":"110","sizeRemainingLots":"250","initialSizeLots":"250","reduceOnly":false,"status":"open"}]}]},` +
+		`{"subaccountIndex":3,"collateral":"1","orders":[{"symbol":"SOL-PERP","orders":[{"orderSequenceNumber":"9223372036854775908","side":"bid","orderType":"limit","priceTicks":"15050","priceUsd":"150.5","sizeRemainingLots":"25","initialSizeLots":"25","reduceOnly":false,"status":"open"}]}],` +
+		`"triggers":[{"symbol":"SOL","takeProfitTriggers":[],"stopLossTriggers":[{"stopLossId":"sl-3-1-lt"}],"conditionalTakeProfitTriggers":[],"conditionalStopLossTriggers":[{"conditionalStopLossId":"csl-3-1-lt","status":"active"}]},` +
+		`{"symbol":"ETH","conditionalTakeProfitTriggers":[{"conditionalTakeProfitId":"ctp-3-2-gt","status":"active"}],"conditionalStopLossTriggers":[]}]}]}}`
+	b.routes = []route{solRoute, ethRoute, {method: http.MethodGet, path: exchangeKeysAPIPath, body: localnetKeysJSON}}
+	return b
+}
+
+// client returns a Phoenix client answering with the fixture's markets and the given trader state, and its sender.
+func (b bookFixture) client(t *testing.T, state string) (*Client, *fakeSender) {
+	t.Helper()
+	c := newTestClient(t, append(b.routes, route{method: http.MethodGet, path: "/v1/trader/state/" + b.authority, body: state})...)
+	fs := &fakeSender{sig: "sigX"}
+	c.sol = fs
+	return c, fs
+}
+
+// cancelAccounts renders the ten accounts cancel_orders.rs gives a cancel on trader in market m, as assertIx reads them.
+func (b bookFixture) cancelAccounts(trader string, m marketKeys) []string {
+	return []string{
+		b.p.program.String() + " --", b.p.logAuthority.String() + " --", b.p.globalConfig.String() + " -W",
+		b.authority + " S-", trader + " -W", localnet.perpAssetMap + " -W", localnet.gti + " -W", localnet.atb + " -W",
+		m.orderbook.String() + " -W", m.spline.String() + " -W",
+	}
+}
+
+// TestCancels checks resting and cancel-all transactions match rise-public's builders and that gone orders, refusals and failed sends are reported clearly.
+func TestCancels(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("discriminators match the TS program metadata", func(t *testing.T) {
+		assert.Equal(t, [8]byte{234, 204, 126, 94, 222, 22, 141, 24}, discCancelOrdersByID)
+		assert.Equal(t, [8]byte{98, 191, 75, 220, 115, 40, 71, 237}, discCancelAll)
+		assert.Equal(t, [8]byte{142, 173, 238, 126, 79, 19, 53, 103}, discCancelAllPlusConditional)
+	})
+
+	t.Run("cancel_orders_by_id layout", func(t *testing.T) {
+		data := cancelOrdersByIDData([]cancelID{{priceTicks: 50000, sequence: 12345}, {priceTicks: 1, sequence: 2}})
+		assert.Equal(t, "eacc7e5ede168d18"+"02000000"+"00000000"+"50c3000000000000"+"3930000000000000"+"00000000"+"0100000000000000"+"0200000000000000", hex.EncodeToString(data))
+		assert.Len(t, data, 8+4+2*20)
+	})
+
+	t.Run("resting order on an isolated subaccount", func(t *testing.T) {
+		b := newBookFixture(t)
+		c, fs := b.client(t, b.state)
+		res, err := c.CancelOrder(ctx, venue.CancelOrderRequest{Account: b.authority, Symbol: "SOL-PERP", OrderID: "9223372036854775908", ClientID: "c1"})
+		require.NoError(t, err)
+		assert.Equal(t, venue.OrderResult{Venue: venue.Phoenix, Symbol: "SOL", OrderID: "9223372036854775908", ClientID: "c1", Status: statusCancelSubmit, TxID: "sigX"}, res)
+		require.Len(t, fs.ixs, 1)
+		assertIx(t, fs.ixs[0], testProgramID, "eacc7e5ede168d18"+"01000000"+"00000000"+"ca3a000000000000"+"6400000000000080", b.cancelAccounts(b.childPDA, b.sol)...)
+		assert.Equal(t, b.authority, fs.feePayer)
+		assert.False(t, fs.hasTrade)
+		assert.Equal(t, []string{testProgramID, solana.ComputeBudgetProgram}, fs.policy.AllowedPrograms)
+	})
+
+	t.Run("an order no longer open sends nothing", func(t *testing.T) {
+		b := newBookFixture(t)
+		c, fs := b.client(t, b.state)
+		for _, req := range []venue.CancelOrderRequest{
+			{Account: b.authority, Symbol: "SOL", OrderID: "12345"},
+			{Account: b.authority, Symbol: "ETH", OrderID: "77"},
+		} {
+			_, err := c.CancelOrder(ctx, req)
+			assert.ErrorIs(t, err, venue.ErrNotFound, req.OrderID)
+		}
+		assert.Zero(t, fs.calls)
+	})
+
+	t.Run("cancel-all on one market leaves conditionals that reach other markets", func(t *testing.T) {
+		b := newBookFixture(t)
+		c, fs := b.client(t, b.state)
+		res, err := c.CancelAll(ctx, b.authority, "SOL")
+		assert.ErrorIs(t, err, venue.ErrUnsupported)
+		assert.Equal(t, []venue.OrderResult{
+			{Venue: venue.Phoenix, Symbol: "SOL", OrderID: "77", Status: statusCancelSubmit, TxID: "sigX"},
+			{Venue: venue.Phoenix, Symbol: "SOL", OrderID: "csl-3-1-lt"},
+			{Venue: venue.Phoenix, Symbol: "SOL", OrderID: "9223372036854775908", Status: statusCancelSubmit, TxID: "sigX"},
+		}, res)
+		assert.Equal(t, 2, fs.calls)
+		assertIx(t, fs.ixs[0], testProgramID, "62bf4bdc732847ed", b.cancelAccounts(b.childPDA, b.sol)...)
+	})
+
+	t.Run("cancel-all everywhere takes conditionals with cancel_all_plus_conditional", func(t *testing.T) {
+		b := newBookFixture(t)
+		c, fs := b.client(t, b.state)
+		var sent [][]solana.Instruction
+		c.sol = &recordingSender{fakeSender: fs, sent: &sent}
+		res, err := c.CancelAll(ctx, b.authority, "")
+		require.NoError(t, err)
+		ids := make([]string, 0, len(res))
+		for _, r := range res {
+			assert.Equal(t, statusCancelSubmit, r.Status, r.OrderID)
+			ids = append(ids, r.Symbol+"/"+r.OrderID)
+		}
+		assert.Equal(t, []string{"SOL/77", "ETH/ctp-3-2-gt", "SOL/9223372036854775908", "SOL/csl-3-1-lt"}, ids)
+		require.Len(t, sent, 3)
+		assertIx(t, sent[0][0], testProgramID, "62bf4bdc732847ed", b.cancelAccounts(b.traderPDA, b.sol)...)
+		child := sol.MustPublicKeyFromBase58(b.childPDA)
+		cond := conditionalOrdersAddress(b.p.program, child).String() + " -W"
+		assertIx(t, sent[1][0], testProgramID, "8eadee7e4f133567", append(b.cancelAccounts(b.childPDA, b.eth), cond)...)
+		assertIx(t, sent[2][0], testProgramID, "8eadee7e4f133567", append(b.cancelAccounts(b.childPDA, b.sol), cond)...)
+	})
+
+	t.Run("nothing open sends nothing", func(t *testing.T) {
+		b := newBookFixture(t)
+		c, fs := b.client(t, `{"authority":"x","traderPdaIndex":0,"slot":1,"snapshot":{"subaccounts":[{"subaccountIndex":0,"collateral":"1"}]}}`)
+		res, err := c.CancelAll(ctx, b.authority, "")
+		require.NoError(t, err)
+		assert.Equal(t, []venue.OrderResult{}, res)
+		assert.Zero(t, fs.calls)
+	})
+
+	t.Run("a failed send is reported per order", func(t *testing.T) {
+		b := newBookFixture(t)
+		c, fs := b.client(t, b.state)
+		fs.sig, fs.err = "", errors.New("rpc down")
+		res, err := c.CancelAll(ctx, b.authority, "")
+		require.Error(t, err)
+		require.Len(t, res, 4)
+		for _, r := range res {
+			assert.Empty(t, r.Status, r.OrderID)
+			assert.Empty(t, r.TxID, r.OrderID)
+		}
+	})
+
+	t.Run("malformed state, market or account is refused before signing", func(t *testing.T) {
+		b := newBookFixture(t)
+		for name, state := range map[string]string{
+			"no price ticks": strings.Replace(b.state, `"priceTicks":"15050"`, `"priceTicks":""`, 1),
+			"bad sequence":   strings.Replace(b.state, `"77"`, `"x77"`, 1),
+			"subaccount 256": strings.Replace(b.state, `"subaccountIndex":3`, `"subaccountIndex":256`, 1),
+		} {
+			c, fs := b.client(t, state)
+			_, err := c.CancelAll(ctx, b.authority, "")
+			assert.ErrorIs(t, err, venue.ErrUpstream, name)
+			assert.Zero(t, fs.calls, name)
+		}
+		bad := newBookFixture(t)
+		bad.routes[0].body = strings.Replace(bad.routes[0].body, bad.sol.spline.String(), bad.eth.spline.String(), 1)
+		c, fs := bad.client(t, bad.state)
+		_, err := c.CancelOrder(ctx, venue.CancelOrderRequest{Account: bad.authority, Symbol: "SOL", OrderID: "77"})
+		assert.ErrorIs(t, err, venue.ErrUpstream)
+		assert.Zero(t, fs.calls)
+		_, err = c.CancelAll(ctx, "not-a-key", "")
+		assert.ErrorIs(t, err, venue.ErrInvalidOrder)
+		c.sol = nil
+		_, err = c.CancelAll(ctx, bad.authority, "")
+		assert.ErrorIs(t, err, venue.ErrNotConfigured)
+	})
+
+	t.Run("verify refuses any cancel but the expected one", func(t *testing.T) {
+		b := newBookFixture(t)
+		c, _ := b.client(t, b.state)
+		auth := sol.MustPublicKeyFromBase58(b.authority)
+		child := sol.MustPublicKeyFromBase58(b.childPDA)
+		ids := []cancelID{{priceTicks: 15050, sequence: 9}}
+		byID := bookCancel{disc: discCancelOrdersByID, traderAccount: child, orderbook: b.sol.orderbook, ids: ids}
+		all := bookCancel{disc: discCancelAllPlusConditional, traderAccount: child, orderbook: b.sol.orderbook}
+		good := func() solana.Instruction { return b.p.cancelOrdersByIDIx(auth, child, b.k, b.sol, ids) }
+		require.NoError(t, c.verifyBookCancel(b.authority, []solana.Instruction{good()}, []bookCancel{byID}))
+		require.NoError(t, c.verifyBookCancel(b.authority, []solana.Instruction{b.p.cancelAllPlusConditionalIx(auth, child, b.k, b.sol)}, []bookCancel{all}))
+		other := sol.MustPublicKeyFromBase58(b.other)
+		for name, ix := range map[string]solana.Instruction{
+			"other trader":     b.p.cancelOrdersByIDIx(auth, other, b.k, b.sol, ids),
+			"other order":      b.p.cancelOrdersByIDIx(auth, child, b.k, b.sol, []cancelID{{priceTicks: 15050, sequence: 10}}),
+			"two orders":       b.p.cancelOrdersByIDIx(auth, child, b.k, b.sol, append(ids, ids...)),
+			"other market":     b.p.cancelOrdersByIDIx(auth, child, b.k, b.eth, ids),
+			"cancel all":       b.p.cancelAllIx(auth, child, b.k, b.sol),
+			"other signer":     b.p.cancelOrdersByIDIx(other, child, b.k, b.sol, ids),
+			"other program":    func() solana.Instruction { ix := good(); ix.ProgramID = b.other; return ix }(),
+			"extra signer":     func() solana.Instruction { ix := good(); ix.Accounts[5].IsSigner = true; return ix }(),
+			"read-only trader": func() solana.Instruction { ix := good(); ix.Accounts[4].IsWritable = false; return ix }(),
+			"too few accounts": func() solana.Instruction { ix := good(); ix.Accounts = ix.Accounts[:9]; return ix }(),
+		} {
+			assert.ErrorIs(t, c.verifyBookCancel(b.authority, []solana.Instruction{ix}, []bookCancel{byID}), venue.ErrUpstream, name)
+		}
+		assert.ErrorIs(t, c.verifyBookCancel(b.authority, []solana.Instruction{good(), good()}, []bookCancel{byID}), venue.ErrUpstream)
+		wrongCond := b.p.cancelAllPlusConditionalIx(auth, child, b.k, b.sol)
+		wrongCond.Accounts[len(wrongCond.Accounts)-1].Pubkey = b.other
+		assert.ErrorIs(t, c.verifyBookCancel(b.authority, []solana.Instruction{wrongCond}, []bookCancel{all}), venue.ErrUpstream)
+		assert.ErrorIs(t, c.verifyBookCancel(b.authority, []solana.Instruction{good()}, []bookCancel{{disc: discCancelOrdersByID, traderAccount: child, orderbook: b.sol.orderbook}}), venue.ErrUpstream)
+	})
+}
+
+// recordingSender keeps every transaction a fakeSender is asked to send, in order.
+type recordingSender struct {
+	*fakeSender
+	sent *[][]solana.Instruction
+}
+
+// SendInstructions records the transaction and answers as the wrapped fakeSender does.
+func (r *recordingSender) SendInstructions(ctx context.Context, feePayer string, ixs []solana.Instruction, policy solana.Policy) (string, error) {
+	*r.sent = append(*r.sent, ixs)
+	return r.fakeSender.SendInstructions(ctx, feePayer, ixs, policy)
+}
+
+// TestStopOrders checks a stop order closes the right position with exactly the leg it asks for and that nothing else Phoenix builds is signed.
+func TestStopOrders(t *testing.T) {
+	ctx := context.Background()
+	stateWith := func(lots string) string {
+		return `{"authority":"x","traderPdaIndex":0,"slot":1,"snapshot":{"subaccounts":[{"subaccountIndex":0,"collateral":"1"},` +
+			`{"subaccountIndex":3,"collateral":"1","positions":[{"symbol":"SOL","basePositionLots":"` + lots + `","entryPriceUsd":"150"}]}]}}`
+	}
+	sizeLots := func(lots uint64) []byte { return append(binary.LittleEndian.AppendUint64([]byte{1}, lots), 0) }
+	newStopClient := func(t *testing.T, f fixture, state string, reply func(body map[string]any) string) (*Client, *fakeSender, *map[string]any) {
+		var seen map[string]any
+		c := newTestClient(t,
+			route{method: http.MethodGet, path: "/v1/view/exchange/market/SOL", body: marketJSON},
+			route{method: http.MethodGet, path: "/v1/trader/state/" + f.authority, body: state},
+			route{method: http.MethodPost, path: positionConditionalPath, reply: func(body map[string]any) string { seen = body; return reply(body) }},
+		)
+		fs := &fakeSender{sig: "sigS"}
+		c.sol = fs
+		return c, fs, &seen
+	}
+	echo := func(f fixture) func(body map[string]any) string {
+		return func(body map[string]any) string {
+			return `[` + conditionalIxJSON(f, false, sizeLots(uint64(body["numBaseLots"].(float64))), bodyLegs(body)...) + `]`
+		}
+	}
+
+	t.Run("sell stop-market closes a long", func(t *testing.T) {
+		f := newFixture(t)
+		c, fs, seen := newStopClient(t, f, stateWith("250"), echo(f))
+		res, err := c.PlaceOrder(ctx, venue.PlaceOrderRequest{Account: f.authority, Symbol: "SOL", Side: venue.Sell, Type: venue.StopOrder, Size: "1", TriggerPrice: "140", ClientID: "c9"})
+		require.NoError(t, err)
+		assert.Equal(t, venue.OrderResult{Venue: venue.Phoenix, Symbol: "SOL", ClientID: "c9", Status: statusSubmitted, TxID: "sigS"}, res)
+		assert.Equal(t, map[string]any{
+			"authority": f.authority, "traderPdaIndex": float64(0), "traderSubaccountIndex": float64(3), "isIsolated": true, "symbol": "SOL",
+			"numBaseLots": float64(100),
+			"lessTrigger": map[string]any{"side": "ask", "orderKind": "ioc", "triggerPriceInTicks": float64(14000), "executionPriceInTicks": float64(13860)},
+		}, *seen)
+		assert.True(t, fs.hasTrade)
+		assert.Equal(t, signer.PerpOrder("SOL", "", "", true), fs.trade)
+		spend, err := c.SpendUSD(ctx, venue.PlaceOrderRequest{Account: f.authority, Symbol: "SOL", Side: venue.Sell, Type: venue.StopOrder, Size: "1", TriggerPrice: "140"})
+		require.NoError(t, err)
+		assert.Equal(t, "0", spend)
+	})
+
+	t.Run("buy stop-limit closes a short", func(t *testing.T) {
+		f := newFixture(t)
+		c, _, seen := newStopClient(t, f, stateWith("-250"), echo(f))
+		_, err := c.PlaceOrder(ctx, venue.PlaceOrderRequest{Account: f.authority, Symbol: "SOL", Side: venue.Buy, Type: venue.StopOrder, Size: "2.5", TriggerPrice: "160", Price: "161"})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"side": "bid", "orderKind": "limit", "triggerPriceInTicks": float64(16000), "executionPriceInTicks": float64(16100)}, (*seen)["greaterTrigger"])
+		assert.Equal(t, float64(250), (*seen)["numBaseLots"])
+	})
+
+	t.Run("a stop with nothing to close or a bad request is refused", func(t *testing.T) {
+		f := newFixture(t)
+		for name, tc := range map[string]struct {
+			state string
+			req   venue.PlaceOrderRequest
+		}{
+			"no position":       {stateWith("0"), venue.PlaceOrderRequest{Side: venue.Sell, Size: "1", TriggerPrice: "140"}},
+			"same side":         {stateWith("-250"), venue.PlaceOrderRequest{Side: venue.Sell, Size: "1", TriggerPrice: "140"}},
+			"larger than held":  {stateWith("250"), venue.PlaceOrderRequest{Side: venue.Sell, Size: "3", TriggerPrice: "140"}},
+			"no trigger":        {stateWith("250"), venue.PlaceOrderRequest{Side: venue.Sell, Size: "1"}},
+			"with take-profit":  {stateWith("250"), venue.PlaceOrderRequest{Side: venue.Sell, Size: "1", TriggerPrice: "140", TakeProfit: "200"}},
+			"fractional lots":   {stateWith("250"), venue.PlaceOrderRequest{Side: venue.Sell, Size: "0.001", TriggerPrice: "140"}},
+			"slippage over max": {stateWith("250"), venue.PlaceOrderRequest{Side: venue.Sell, Size: "1", TriggerPrice: "140", Slippage: "0.5"}},
+		} {
+			c, fs, _ := newStopClient(t, f, tc.state, echo(f))
+			tc.req.Account, tc.req.Symbol, tc.req.Type = f.authority, "SOL", venue.StopOrder
+			_, err := c.PlaceOrder(ctx, tc.req)
+			assert.ErrorIs(t, err, venue.ErrInvalidOrder, name)
+			assert.Zero(t, fs.calls, name)
+		}
+	})
+
+	t.Run("anything but the requested stop is never signed", func(t *testing.T) {
+		f := newFixture(t)
+		order := rawIxJSON(testProgramID, []string{testProgramID, "Log", "Glob", f.authority, f.childPDA}, 3, append(discPlaceMarketOrder[:], 2, 0, 0))
+		sl := testLeg{direction: triggerLess, side: sideAsk, ticks: 14000, exec: 13860}
+		for name, reply := range map[string]string{
+			"other trigger":   `[` + conditionalIxJSON(f, false, sizeLots(100), testLeg{direction: triggerLess, side: sideAsk, ticks: 13000, exec: 12870}) + `]`,
+			"extra leg":       `[` + conditionalIxJSON(f, false, sizeLots(100), sl, testLeg{direction: triggerGreater, side: sideAsk, ticks: 20000, kind: legKindLimit}) + `]`,
+			"other size":      `[` + conditionalIxJSON(f, false, sizeLots(250), sl) + `]`,
+			"two stops":       `[` + conditionalIxJSON(f, false, sizeLots(100), sl) + `,` + conditionalIxJSON(f, false, sizeLots(100), sl) + `]`,
+			"order alongside": `[` + conditionalIxJSON(f, false, sizeLots(100), sl) + `,` + order + `]`,
+			"none":            `[` + ixJSON(solana.ComputeBudgetProgram, f.authority) + `]`,
+		} {
+			c, fs, _ := newStopClient(t, f, stateWith("250"), func(map[string]any) string { return reply })
+			_, err := c.PlaceOrder(ctx, venue.PlaceOrderRequest{Account: f.authority, Symbol: "SOL", Side: venue.Sell, Type: venue.StopOrder, Size: "1", TriggerPrice: "140"})
+			assert.ErrorIs(t, err, venue.ErrUpstream, name)
+			assert.Zero(t, fs.calls, name)
+		}
+		other, _, _ := newStopClient(t, f, `{"authority":"x","traderPdaIndex":0,"slot":1,"snapshot":{"subaccounts":[{"subaccountIndex":4,"collateral":"1","positions":[{"symbol":"SOL","basePositionLots":"250","entryPriceUsd":"150"}]}]}}`, echo(f))
+		_, err := other.PlaceOrder(ctx, venue.PlaceOrderRequest{Account: f.authority, Symbol: "SOL", Side: venue.Sell, Type: venue.StopOrder, Size: "1", TriggerPrice: "140"})
+		assert.ErrorIs(t, err, venue.ErrUpstream)
+	})
+}
+
+// TestCapabilities checks Phoenix offers stops and cancels but no order modify.
+func TestCapabilities(t *testing.T) {
+	c := newTestClient(t).Capabilities()
+	assert.Equal(t, []venue.OrderType{venue.LimitOrder, venue.MarketOrder, venue.StopOrder}, c.OrderTypes)
+	assert.True(t, c.CancelOrder)
+	assert.True(t, c.CancelAll)
+	assert.False(t, c.ModifyOrder)
+	assert.False(t, c.Claim)
+	var _ venue.Describer = (*Client)(nil)
 }
