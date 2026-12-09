@@ -53,7 +53,7 @@ func (c *Client) send(ctx context.Context, path string, body any, kind func(stat
 		return nil, fmt.Errorf("%w: hyperliquid %s: read response", kind(0), path)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%w: hyperliquid %s: status %d", kind(resp.StatusCode), path, resp.StatusCode)
+		return nil, venue.StatusError(kind(resp.StatusCode), venue.Hyperliquid, path, resp.StatusCode)
 	}
 	return data, nil
 }

@@ -154,10 +154,10 @@ func (c *Client) OpenOrders(ctx context.Context, account string) ([]venue.Order,
 	return out, nil
 }
 
-// OrderHistory returns a wallet's past orders, up to the given limit.
+// OrderHistory returns a wallet's past orders, up to the given limit; a wallet Phoenix has never seen has none.
 func (c *Client) OrderHistory(ctx context.Context, account string, limit int) ([]venue.Order, error) {
 	var res page[orderHistoryItem]
-	if err := c.get(ctx, "/v1/trader/"+url.PathEscape(account)+"/order-history", limitQuery(c.pdaQuery("traderPdaIndex"), limit), &res); err != nil {
+	if err := c.getHistory(ctx, "/v1/trader/"+url.PathEscape(account)+"/order-history", limitQuery(c.pdaQuery("traderPdaIndex"), limit), &res); err != nil {
 		return nil, err
 	}
 	out := make([]venue.Order, 0, len(res.Data))
@@ -187,10 +187,10 @@ func (c *Client) OrderHistory(ctx context.Context, account string, limit int) ([
 	return out, nil
 }
 
-// Fills returns a wallet's past trades, up to the given limit.
+// Fills returns a wallet's past trades, up to the given limit; a wallet Phoenix has never seen has none.
 func (c *Client) Fills(ctx context.Context, account string, limit int) ([]venue.Fill, error) {
 	var res page[tradeHistoryItem]
-	if err := c.get(ctx, "/v1/trader/"+url.PathEscape(account)+"/trades-history", limitQuery(c.pdaQuery("pdaIndex"), limit), &res); err != nil {
+	if err := c.getHistory(ctx, "/v1/trader/"+url.PathEscape(account)+"/trades-history", limitQuery(c.pdaQuery("pdaIndex"), limit), &res); err != nil {
 		return nil, err
 	}
 	out := make([]venue.Fill, 0, len(res.Data))

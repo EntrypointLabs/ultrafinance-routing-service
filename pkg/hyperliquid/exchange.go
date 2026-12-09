@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -143,7 +144,7 @@ func (c *Client) signed(ctx context.Context, account string, action any) (any, i
 				return nil, 0, signature{}, err
 			}
 		case errors.As(err, &above):
-			return nil, 0, signature{}, fmt.Errorf("%w: %v", venue.ErrRejected, err)
+			return nil, 0, signature{}, aboveCap(above)
 		default:
 			return nil, 0, signature{}, err
 		}
@@ -176,11 +177,16 @@ func setBuilder(action any, fee *signer.BuilderFee) (any, error) {
 	return a, nil
 }
 
+// aboveCap is the refusal the caller sees when leverage could not be brought under the business's cap.
+func aboveCap(above signer.LeverageAboveCapError) error {
+	return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: signer.CodeLeverageAboveCap, Message: above.Message}
+}
+
 // lowerLeverage sets the account's leverage on the refused market to the business's cap, keeping its margin mode; an
 // unknown outcome is reported as an upstream error because the order itself was never sent.
 func (c *Client) lowerLeverage(ctx context.Context, account string, above signer.LeverageAboveCapError) error {
 	if above.Cap < 1 {
-		return fmt.Errorf("%w: %s", venue.ErrRejected, above.Message)
+		return aboveCap(above)
 	}
 	a, err := c.assetByIndex(ctx, above.Asset)
 	if err != nil {

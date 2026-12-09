@@ -125,9 +125,11 @@ The wallet service enforces each business's rules (enabled markets, leverage cap
 | --- | --- | --- |
 | network error or `5xx` | resends the identical body up to `WALLET_RETRIES` times; the wallet replays the signature it stored for that nonce | `502 upstream_error` if it never clears |
 | `409` (nonce used for another action) | takes a new nonce and asks once more | `502 upstream_error` if it happens twice |
-| `422 leverage_above_cap` | sets the account's leverage on that market to the cap from `X-Leverage-Cap` (keeping cross or isolated), then signs the order again, once per market | `422 rejected` if still refused |
+| `422 leverage_above_cap` | sets the account's leverage on that market to the cap from `X-Leverage-Cap` (keeping cross or isolated), then signs the order again, once per market | `422 leverage_above_cap` if still refused |
 | `422 builder_fee_mismatch` | puts on the builder and fee from `X-Builder-Address` and `X-Builder-Fee` (or takes the builder off when they are absent), keeps them for the account, and signs the order again, once | `502 upstream_error` if refused twice |
-| `422`, `423`, `404` | nothing is sent | `422 rejected` with the wallet's reason |
+| `422`, `423` | nothing is sent | the wallet's own status, code and message, see [Errors](#errors) |
+| `503` with a code | resent like any `5xx`; nothing is sent to the venue | the wallet's `503`, code and message |
+| `404` | nothing is sent | `422 rejected`: the account is not a customer account with a live wallet |
 | `429` | nothing is sent | `502 upstream_error` (retry later) |
 | `401`, `403` | nothing is sent | `503 not_configured` |
 
@@ -158,15 +160,20 @@ Errors are `{"error": {"code": "...", "message": "..."}, "requestId": "..."}`. T
 | `404` | `not_found` | venue, market or order not found |
 | `409` | `conflict` | a request with the same `Idempotency-Key` is still running |
 | `422` | `rejected` | the venue definitively rejected the order; the message says why |
+| `422` | `insufficient_funds` | the account does not hold enough to place the order |
+| `422` | `trade_refused`, `order_above_cap`, `daily_turnover_exceeded`, `price_outside_band`, `leverage_above_cap` | the order is outside the business's trading rules or one of its limits; the message says which |
+| `422` | `builder_missing` | the business charges a trading fee but has no active builder wallet to collect it |
+| `423` | `signing_paused`, `customer_inactive`, `signing_refused` | trading is paused for the business, the customer is not active, or the wallet is on hold |
 | `422` | `unprocessable` | `Idempotency-Key` reused with a different body |
 | `429` | `rate_limited` | rate limit exceeded |
 | `501` | `unsupported` | operation unsupported by the venue |
 | `503` | `not_configured` | venue or signer not configured |
+| `503` | `market_data_unavailable`, `prediction_venues_unavailable` | the wallet could not check the order against the business's rules; nothing was signed, retry |
 | `503` | `unavailable` | the idempotency or rate limit store is unreachable, or the principal holds `IDEMPOTENCY_MAX_KEYS_PER_CALLER` live keys |
 | `502` | `upstream_error` | upstream failure before anything was submitted (including a venue answering `401` or `403`, which refuses our access, not the caller's request), or a Solana transaction whose blockhash expired without landing (safe to retry) |
 | `500` | `internal` | internal error |
 
-Every `5xx` body carries only the generic status text as its message, plus the code and the `requestId`. The full error, which can contain upstream URLs or raw venue bodies, is logged server-side under the same `requestId`.
+Every `5xx` body carries only the generic status text as its message, plus the code and the `requestId`; the one exception is a `503` the wallet wrote for the caller, which keeps its message. The full error, which can contain upstream URLs or raw venue bodies, is logged server-side under the same `requestId`. No message, at any status, names an upstream URL or path, and a venue's own error codes are never passed through.
 
 ### Unknown outcomes (`202`)
 
@@ -396,6 +403,8 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | --- | --- | --- |
 | `PHOENIX_API_URL` | (empty) | primary API; empty means use the fallbacks only |
 | `PHOENIX_API_FALLBACK_URLS` | `https://perp-api.phoenix.trade` |  |
+| `PHOENIX_CATALOG_TTL` | `60s` | how long the market list is kept |
+| `PHOENIX_READ_TTL` | `2s` | how long market stats and display order books are kept, so polling stays under Phoenix's rate limit; order pricing always reads fresh |
 | `PHOENIX_PROGRAM_ID` | `EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih` |  |
 | `PHOENIX_TRADER_PDA_INDEX` | `0` |  |
 | `PHOENIX_DEFAULT_SLIPPAGE` | `0.01` | default slippage when the order sets none |

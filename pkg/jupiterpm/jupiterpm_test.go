@@ -39,6 +39,7 @@ type fakePM struct {
 	morePositions bool
 	orders        []any
 	mutateOrder   func(reply map[string]any)
+	orderError    string
 	orderBody     map[string]any
 	keys          []string
 	eventQueries  []string
@@ -141,6 +142,10 @@ func (f *fakePM) createOrder(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	require.NoError(f.t, json.NewDecoder(r.Body).Decode(&body))
 	f.orderBody = body
+	if f.orderError != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"type": "invalid_request_error", "message": "upstream text", "code": f.orderError})
+		return
+	}
 	marketID, _ := body["marketId"].(string)
 	position, _ := body["positionPubkey"].(string)
 	if position != "" {
@@ -343,6 +348,22 @@ func TestQuote(t *testing.T) {
 	t.Run("sell", testQuoteSell)
 	t.Run("sell without position", testSellWithoutPosition)
 	t.Run("refusals", testQuoteRefusals)
+	t.Run("jupiter refusals", testJupiterRefusals)
+}
+
+// testJupiterRefusals checks an order Jupiter will not build answers with this service's own code and message, never Jupiter's.
+func testJupiterRefusals(t *testing.T) {
+	for upstream, want := range map[string]string{"INSUFFICIENT_FUNDS": venue.CodeInsufficientFunds, "create_order_failed": venue.CodeRejected, "swap_preparation_failed": venue.CodeRejected} {
+		e := newEnv(t)
+		e.f.orderError = upstream
+		_, err := e.c.Quote(context.Background(), e.order(venue.Buy, "5"))
+		var refused venue.Refusal
+		require.ErrorAs(t, err, &refused, upstream)
+		assert.Equal(t, http.StatusUnprocessableEntity, refused.Status)
+		assert.Equal(t, want, refused.Code)
+		assert.NotContains(t, err.Error(), upstream)
+		assert.NotContains(t, err.Error(), "http 400")
+	}
 }
 
 // testQuoteBuy checks a buy deposits its size in USDC and quotes the contracts Jupiter expects at the ask.

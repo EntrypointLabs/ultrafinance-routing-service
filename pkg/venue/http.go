@@ -63,6 +63,15 @@ func (e *APIError) Unwrap() error {
 	return ErrUpstream
 }
 
+// StatusError builds the error for a venue reply with a failing status: a kind whose text reaches the caller (not found, invalid order, rejected, rate limited) names just the venue and the status, and every other kind also names the call for the log.
+func StatusError(kind error, name Name, call string, status int) error {
+	switch kind {
+	case ErrNotFound, ErrInvalidOrder, ErrRejected, ErrRateLimited:
+		return fmt.Errorf("%w: %s answered %d", kind, name, status)
+	}
+	return fmt.Errorf("%w: %s %s: status %d", kind, name, call, status)
+}
+
 // HTTP holds the shared web request settings used to build venue clients, and PriceMaxAge, how old a cached price a
 // venue checks quotes against may be; zero means DefaultPriceMaxAge.
 type HTTP struct {

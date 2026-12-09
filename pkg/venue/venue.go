@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -81,6 +82,32 @@ var (
 	ErrRejected      = errors.New("venue: rejected by venue")
 	ErrRateLimited   = errors.New("venue: the venue is rate limiting requests, retry shortly")
 )
+
+// These are stable codes a Refusal carries: an order the venue will not take, and an account that holds too little for it.
+const (
+	CodeRejected          = "rejected"
+	CodeInsufficientFunds = "insufficient_funds"
+)
+
+// Refusal is a refusal the caller sees as it is: the HTTP status, a stable code and a plain message that names nothing internal.
+type Refusal struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+// Error returns the code and the message.
+func (r Refusal) Error() string {
+	return r.Code + ": " + r.Message
+}
+
+// Is reports a refusal below 500 as ErrRejected and any other as ErrUpstream, so code that sorts errors by those two still works.
+func (r Refusal) Is(target error) bool {
+	if r.Status < http.StatusInternalServerError {
+		return target == ErrRejected
+	}
+	return target == ErrUpstream
+}
 
 // Market describes one tradable market, its trading rules, its status and how busy it is. Status is always one of active, reduce_only, closed or resolved, with the venue's own word in extra.venueStatus. Volume24hUSD, LiquidityUSD, OpenInterestUSD and ListedAt are null when the venue does not give them, and extra.usdEstimated is "true" when the dollar figures are estimated from contracts at a mid price rather than given by the venue; Volume24hContracts and OpenInterestContracts are prediction market figures counted in contracts and null elsewhere.
 type Market struct {

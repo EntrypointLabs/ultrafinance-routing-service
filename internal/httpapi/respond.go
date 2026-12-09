@@ -13,7 +13,7 @@ import (
 
 // Error codes returned to callers, the message shown when an order's outcome is unknown, and the seconds a caller waits when a venue rate limits us.
 const (
-	CodeRejected       = "rejected"
+	CodeRejected       = venue.CodeRejected
 	CodeUnsupported    = "unsupported"
 	CodeNotConfigured  = "not_configured"
 	CodeUpstream       = "upstream_error"

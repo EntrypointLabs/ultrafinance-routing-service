@@ -245,9 +245,34 @@ func TestSignHyperliquid(t *testing.T) {
 		}
 	})
 
+	t.Run("a coded refusal keeps the wallet's status and code", func(t *testing.T) {
+		cases := []struct {
+			status int
+			code   string
+			sent   int
+		}{
+			{http.StatusUnprocessableEntity, "builder_missing", 1},
+			{http.StatusUnprocessableEntity, "trade_refused", 1},
+			{http.StatusLocked, "signing_paused", 1},
+			{http.StatusServiceUnavailable, "not_configured", 3},
+		}
+		for _, tc := range cases {
+			c, f, req := setup(t)
+			reply := refuse(tc.status, tc.code)
+			f.replies = []func(*gin.Context){reply, reply, reply}
+			_, err := c.SignHyperliquid(ctx, req)
+			var refused venue.Refusal
+			require.ErrorAs(t, err, &refused, tc.code)
+			require.Equal(t, tc.status, refused.Status)
+			require.Equal(t, tc.code, refused.Code)
+			require.NotContains(t, refused.Message, "refused by the business's rules")
+			require.Len(t, f.bodies, tc.sent, tc.code)
+		}
+	})
+
 	t.Run("leverage above the cap carries the asset and cap", func(t *testing.T) {
 		c, f, req := setup(t)
-		f.replies = []func(*gin.Context){refuse(http.StatusUnprocessableEntity, codeLeverageAboveCap, headerLeverageAsset, "3", headerLeverageCap, "10")}
+		f.replies = []func(*gin.Context){refuse(http.StatusUnprocessableEntity, signer.CodeLeverageAboveCap, headerLeverageAsset, "3", headerLeverageCap, "10")}
 		_, err := c.SignHyperliquid(ctx, req)
 		var above signer.LeverageAboveCapError
 		require.ErrorAs(t, err, &above)

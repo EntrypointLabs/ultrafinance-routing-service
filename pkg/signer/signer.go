@@ -44,6 +44,9 @@ type HyperliquidRequest struct {
 	TypedData []byte
 }
 
+// CodeLeverageAboveCap is the stable code of a refusal for leverage above the business's cap.
+const CodeLeverageAboveCap = "leverage_above_cap"
+
 // LeverageAboveCapError refuses an opening order because the account's leverage on a market is above the
 // business's cap; lowering leverage to Cap and trying again lets the order through.
 type LeverageAboveCapError struct {

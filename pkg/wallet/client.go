@@ -6,6 +6,7 @@ package wallet
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -34,7 +35,6 @@ const (
 	ScopeRead            = "wallet:read"
 	ScopeHyperliquidSign = "hyperliquid:sign"
 	ScopeSolanaSign      = "solana:sign"
-	codeLeverageAboveCap = "leverage_above_cap"
 	headerLeverageAsset  = "X-Leverage-Asset"
 	headerLeverageCap    = "X-Leverage-Cap"
 	codeBuilderFee       = "builder_fee_mismatch"
@@ -299,7 +299,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte) (in
 	return resp.StatusCode, resp.Header, data, nil
 }
 
-// refusal turns a wallet service error reply on the given route into the error the venue client understands.
+// refusal turns a wallet service error reply on the given route into the error the venue client understands; a 422, 423 or coded 503 keeps the wallet's own status, code and message as a venue.Refusal.
 func refusal(r route, status int, header http.Header, data []byte) error {
 	var e errorView
 	_ = json.Unmarshal(data, &e)
@@ -310,11 +310,11 @@ func refusal(r route, status int, header http.Header, data []byte) error {
 	switch {
 	case status == http.StatusConflict:
 		return fmt.Errorf("%w: %s", r.conflict, msg)
-	case status == http.StatusUnprocessableEntity && e.Error.Code == codeLeverageAboveCap:
+	case status == http.StatusUnprocessableEntity && e.Error.Code == signer.CodeLeverageAboveCap:
 		asset, errA := strconv.Atoi(header.Get(headerLeverageAsset))
 		limit, errC := strconv.Atoi(header.Get(headerLeverageCap))
 		if errA != nil || errC != nil {
-			return fmt.Errorf("%w: %s", venue.ErrRejected, msg)
+			return venue.Refusal{Status: status, Code: signer.CodeLeverageAboveCap, Message: msg}
 		}
 		return signer.LeverageAboveCapError{Asset: asset, Cap: limit, Message: msg}
 	case status == http.StatusUnprocessableEntity && e.Error.Code == codeBuilderFee:
@@ -327,7 +327,9 @@ func refusal(r route, status int, header http.Header, data []byte) error {
 		}
 		return signer.BuilderFeeMismatchError{Want: &signer.BuilderFee{Address: header.Get(headerBuilderAddress), Fee: fee}, Message: msg}
 	case status == http.StatusUnprocessableEntity, status == http.StatusLocked:
-		return fmt.Errorf("%w: refused by the business's rules: %s", venue.ErrRejected, msg)
+		return venue.Refusal{Status: status, Code: cmp.Or(e.Error.Code, venue.CodeRejected), Message: msg}
+	case status == http.StatusServiceUnavailable && e.Error.Code != "":
+		return venue.Refusal{Status: status, Code: e.Error.Code, Message: msg}
 	case status == http.StatusNotFound && r.notFound != nil:
 		return r.notFound
 	case status == http.StatusNotFound:

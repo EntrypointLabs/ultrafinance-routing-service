@@ -159,6 +159,23 @@ func TestAPIErrorKinds(t *testing.T) {
 	require.ErrorIs(t, venue.NewAPIError(venue.Jupiter, 400, "no_route", true), venue.ErrNotFound)
 }
 
+// TestStatusError checks a failed venue reply names its call only for kinds the caller never reads, and that a refusal sorts as rejected below 500 and upstream above.
+func TestStatusError(t *testing.T) {
+	for _, kind := range []error{venue.ErrNotFound, venue.ErrInvalidOrder, venue.ErrRejected, venue.ErrRateLimited} {
+		err := venue.StatusError(kind, venue.Phoenix, "GET /v1/trader/abc/order-history", 404)
+		require.ErrorIs(t, err, kind)
+		require.NotContains(t, err.Error(), "/v1/")
+	}
+	for _, kind := range []error{venue.ErrUpstream, venue.ErrUnconfirmed} {
+		err := venue.StatusError(kind, venue.Hyperliquid, "/exchange", 500)
+		require.ErrorIs(t, err, kind)
+		require.Contains(t, err.Error(), "/exchange: status 500")
+	}
+	require.ErrorIs(t, venue.Refusal{Status: 422, Code: "builder_missing"}, venue.ErrRejected)
+	require.NotErrorIs(t, venue.Refusal{Status: 422, Code: "builder_missing"}, venue.ErrUpstream)
+	require.ErrorIs(t, venue.Refusal{Status: 503, Code: "not_configured"}, venue.ErrUpstream)
+}
+
 // TestSwapSpend checks a swap buy spends its whole size in USD and a sell spends nothing.
 func TestSwapSpend(t *testing.T) {
 	assert.Equal(t, "25.5", venue.SwapSpend(venue.PlaceOrderRequest{Side: venue.Buy, Size: "25.5"}))

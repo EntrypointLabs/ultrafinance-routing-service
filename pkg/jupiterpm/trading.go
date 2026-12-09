@@ -7,18 +7,25 @@ package jupiterpm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
+
+	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/jupiter"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/signer"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/solana"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 )
+
+// codeInsufficientFunds is the code Jupiter answers an order with when the account holds too little.
+const codeInsufficientFunds = "INSUFFICIENT_FUNDS"
 
 var ErrSlippageExceeded = fmt.Errorf("jupiter pm: price moved beyond the slippage cap: %w", venue.ErrRejected)
 
@@ -103,12 +110,25 @@ func (c *Client) planOrder(ctx context.Context, req venue.PlaceOrderRequest) (or
 		body.ContractsMicro = raw
 	}
 	if err := c.call(ctx, http.MethodPost, "/orders", nil, body, &p.resp); err != nil {
-		return orderPlan{}, err
+		return orderPlan{}, c.orderRefusal(err)
 	}
 	if err := p.checkReply(body); err != nil {
 		return orderPlan{}, err
 	}
 	return p, c.checkLimit(p)
+}
+
+// orderRefusal turns Jupiter's 400 or 422 for an order it will not build into this service's own refusal, logging Jupiter's code instead of sending it to the caller.
+func (c *Client) orderRefusal(err error) error {
+	apiErr, ok := errors.AsType[*venue.APIError](err)
+	if !ok || (apiErr.Status != http.StatusBadRequest && apiErr.Status != http.StatusUnprocessableEntity) {
+		return err
+	}
+	c.log.Info("jupiter pm refused to build an order", zap.Int("status", apiErr.Status), zap.String("code", apiErr.Code))
+	if strings.EqualFold(apiErr.Code, codeInsufficientFunds) {
+		return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: venue.CodeInsufficientFunds, Message: "the account does not hold enough to place this order"}
+	}
+	return venue.Refusal{Status: http.StatusUnprocessableEntity, Code: venue.CodeRejected, Message: "Jupiter could not build this order; check the market is open and the size is one it takes"}
 }
 
 // positionFor returns the account's position in the outcome, which a sell must name.

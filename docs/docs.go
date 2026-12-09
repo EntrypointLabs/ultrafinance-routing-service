@@ -741,7 +741,13 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "Venue rejected the order, or Idempotency-Key reused with a different request",
+                        "description": "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "423": {
+                        "description": "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -1924,7 +1930,13 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "Venue rejected the order, or Idempotency-Key reused with a different request",
+                        "description": "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "423": {
+                        "description": "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -2066,7 +2078,13 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "Venue rejected the order, or Idempotency-Key reused with a different request",
+                        "description": "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "423": {
+                        "description": "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }
@@ -2185,7 +2203,13 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "Venue rejected the order",
+                        "description": "Venue rejected the order (rejected), the account holds too little (insufficient_funds), or the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "423": {
+                        "description": "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent",
                         "schema": {
                             "$ref": "#/definitions/httperror.Response"
                         }

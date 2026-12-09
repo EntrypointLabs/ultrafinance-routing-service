@@ -664,6 +664,23 @@ func testRejectedIsCached(t *testing.T) {
 	assert.EqualValues(t, 1, fc.placed.Load())
 }
 
+// testRefusalKeepsItsCode checks a coded refusal reaches the caller with its own status, code and message, a 503 included, and never the generic rejected text.
+func testRefusalKeepsItsCode(t *testing.T) {
+	for _, want := range []venue.Refusal{
+		{Status: http.StatusUnprocessableEntity, Code: "builder_missing", Message: "no builder wallet is active"},
+		{Status: http.StatusLocked, Code: "signing_paused", Message: "trading is paused for this business"},
+		{Status: http.StatusUnprocessableEntity, Code: venue.CodeInsufficientFunds, Message: "the account does not hold enough to place this order"},
+		{Status: http.StatusServiceUnavailable, Code: httpapi.CodeNotConfigured, Message: "the platform wallets for this chain are not set up"},
+	} {
+		srv := newServer(t, &fakeClient{name: venue.Phoenix, err: fmt.Errorf("signing: %w", want)})
+		resp, body := do(t, srv, http.MethodPost, "/v1/phoenix/orders", "k-"+want.Code, orderBody)
+		require.Equal(t, want.Status, resp.StatusCode, want.Code)
+		assert.Contains(t, body, `"code":"`+want.Code+`"`)
+		assert.Contains(t, body, `"message":"`+want.Message+`"`)
+		assert.NotContains(t, body, "rejected by venue")
+	}
+}
+
 // testServerErrorRedacted checks that server error details are logged but hidden from the caller.
 func testServerErrorRedacted(t *testing.T) {
 	core, logs := observer.New(zapcore.DebugLevel)
@@ -1163,6 +1180,7 @@ func TestIdempotency(t *testing.T) {
 	t.Run("unconfirmed locks key as unknown", testUnconfirmedLocksKeyAsUnknown)
 	t.Run("pending result cached", testPendingResultIsCached)
 	t.Run("rejected cached", testRejectedIsCached)
+	t.Run("a coded refusal keeps its code", testRefusalKeepsItsCode)
 	t.Run("validation failure not stored", testValidationFailureNotStored)
 	t.Run("store full rejects", testStoreFullRejects)
 	t.Run("quote needs no key", testQuoteNeedsNoKey)

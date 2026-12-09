@@ -209,10 +209,13 @@ func (a *API) respond(c *gin.Context, v any, err error) {
 	c.JSON(status, v)
 }
 
-// publicError turns an error into the status code and message that are safe to show the caller.
+// publicError turns an error into the status code and message that are safe to show the caller; a venue.Refusal keeps its own status, code and message.
 func (a *API) publicError(c *gin.Context, err error) *httperror.Error {
 	if he, ok := errors.AsType[*httperror.Error](err); ok {
 		return he
+	}
+	if refused, ok := errors.AsType[venue.Refusal](err); ok {
+		return (&httperror.Error{Status: refused.Status, Code: refused.Code, Message: refused.Message, Public: true}).Wrap(err)
 	}
 	he := a.errors.Map(err)
 	switch {
@@ -819,7 +822,8 @@ func (a *API) fills(c *gin.Context) {
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
-// @Failure 422 {object} httperror.Response "Venue rejected the order"
+// @Failure 422 {object} httperror.Response "Venue rejected the order (rejected), the account holds too little (insufficient_funds), or the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing)"
+// @Failure 423 {object} httperror.Response "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
@@ -879,7 +883,8 @@ func (a *API) quote(c *gin.Context) {
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
-// @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
+// @Failure 422 {object} httperror.Response "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request"
+// @Failure 423 {object} httperror.Response "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
@@ -934,7 +939,8 @@ func (a *API) placeOrder(c *gin.Context) {
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
-// @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
+// @Failure 422 {object} httperror.Response "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request"
+// @Failure 423 {object} httperror.Response "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"
@@ -988,7 +994,8 @@ func (a *API) cancelOrder(c *gin.Context) {
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
-// @Failure 422 {object} httperror.Response "Venue rejected the order, or Idempotency-Key reused with a different request"
+// @Failure 422 {object} httperror.Response "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request"
+// @Failure 423 {object} httperror.Response "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
 // @Failure 500 {object} httperror.Response "Internal error"
 // @Failure 501 {object} httperror.Response "Operation unsupported by the venue"

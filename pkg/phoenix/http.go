@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -24,6 +25,15 @@ func baseSymbol(symbol string) string {
 // get sends a GET request to Phoenix and reads the reply into out.
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
 	return c.do(ctx, http.MethodGet, path, q, nil, out)
+}
+
+// getHistory reads one of a wallet's history lists, leaving out empty when Phoenix answers 404 because it has never seen the wallet.
+func (c *Client) getHistory(ctx context.Context, path string, q url.Values, out any) error {
+	err := c.get(ctx, path, q, out)
+	if errors.Is(err, venue.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // post sends a POST request with a JSON body to Phoenix and reads the reply into out.
@@ -74,7 +84,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	return nil
 }
 
-// statusError turns a failed HTTP status into an error of the matching kind.
+// statusError turns a failed HTTP status into an error of the matching kind; only an upstream error, which callers never see, names the call.
 func statusError(method, path string, status int) error {
 	sentinel := venue.ErrUpstream
 	switch {
@@ -85,7 +95,7 @@ func statusError(method, path string, status int) error {
 	case method == http.MethodPost && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity):
 		sentinel = venue.ErrInvalidOrder
 	}
-	return fmt.Errorf("%w: phoenix %s %s: status %d %s", sentinel, method, path, status, http.StatusText(status))
+	return venue.StatusError(sentinel, venue.Phoenix, method+" "+path, status)
 }
 
 // limitQuery adds a result limit to the query when one is given.
