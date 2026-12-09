@@ -18,13 +18,32 @@ import (
 // candleIntervals are the candle intervals Phoenix offers.
 var candleIntervals = []string{"1m", "5m", "15m", "30m", "1h", "4h", "1d"}
 
-// MarketConfigs fetches the full settings of every Phoenix market.
+// MarketConfigs returns the full settings of every Phoenix market, read at most once per PHOENIX_CATALOG_TTL; callers must not change the list.
 func (c *Client) MarketConfigs(ctx context.Context) ([]MarketConfig, error) {
+	return c.configs.Get(ctx)
+}
+
+// loadMarketConfigs fetches the full settings of every Phoenix market.
+func (c *Client) loadMarketConfigs(ctx context.Context) ([]MarketConfig, error) {
 	var out []MarketConfig
 	if err := c.get(ctx, "/v1/view/exchange/markets", nil, &out); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// listed returns the cached settings of one market, or a not found error when Phoenix does not list it.
+func (c *Client) listed(ctx context.Context, symbol string) (MarketConfig, error) {
+	cfgs, err := c.MarketConfigs(ctx)
+	if err != nil {
+		return MarketConfig{}, err
+	}
+	for _, m := range cfgs {
+		if baseSymbol(m.Symbol) == baseSymbol(symbol) {
+			return m, nil
+		}
+	}
+	return MarketConfig{}, fmt.Errorf("%w: phoenix lists no market %s", venue.ErrNotFound, baseSymbol(symbol))
 }
 
 // MarketConfig fetches the full settings of one Phoenix market.
@@ -40,7 +59,7 @@ func (c *Client) Markets(ctx context.Context) ([]venue.Market, error) {
 	if err != nil {
 		return nil, err
 	}
-	stats, err := c.allMarketStats(ctx)
+	stats, err := c.stats.GetFresh(ctx, c.maxAge)
 	if err != nil {
 		c.log.Warn("phoenix market stats unavailable, listing without figures", zap.Error(err))
 	}
@@ -54,7 +73,7 @@ func (c *Client) Markets(ctx context.Context) ([]venue.Market, error) {
 
 // Market returns one Phoenix market in the shared market format, with null figures when its stats cannot be read.
 func (c *Client) Market(ctx context.Context, symbol string) (venue.Market, error) {
-	m, err := c.MarketConfig(ctx, symbol)
+	m, err := c.listed(ctx, symbol)
 	if err != nil {
 		return venue.Market{}, err
 	}
@@ -62,8 +81,8 @@ func (c *Client) Market(ctx context.Context, symbol string) (venue.Market, error
 	return toMarket(m, s, err == nil), nil
 }
 
-// allMarketStats fetches the latest stats of every market that has them, keyed by base symbol.
-func (c *Client) allMarketStats(ctx context.Context) (map[string]marketStats, error) {
+// loadMarketStats fetches the latest stats of every market that has them, keyed by base symbol.
+func (c *Client) loadMarketStats(ctx context.Context) (map[string]marketStats, error) {
 	var res struct {
 		Markets []marketStats `json:"markets"`
 	}
@@ -168,16 +187,28 @@ func ratString(r *big.Rat) string {
 	return s
 }
 
-// orderbook fetches the raw order book for a market from Phoenix.
+// orderbook fetches the raw order book for a market from Phoenix, fresh every time, for pricing an order.
 func (c *Client) orderbook(ctx context.Context, symbol string) (orderbookView, error) {
 	var ob orderbookView
 	err := c.get(ctx, "/v1/view/orderbook/"+url.PathEscape(baseSymbol(symbol)), nil, &ob)
 	return ob, err
 }
 
+// book returns a listed market's raw order book for display, read from Phoenix at most once per PHOENIX_READ_TTL and never older than the price max age.
+func (c *Client) book(ctx context.Context, symbol string) (orderbookView, error) {
+	if _, err := c.listed(ctx, symbol); err != nil {
+		return orderbookView{}, err
+	}
+	fresh := venue.NewCache(c.cfg.ReadTTL, func(ctx context.Context) (orderbookView, error) {
+		return c.orderbook(ctx, symbol)
+	}, c.stale("order book"))
+	cached, _ := c.books.LoadOrStore(baseSymbol(symbol), fresh)
+	return cached.(*venue.Cache[orderbookView]).GetFresh(ctx, c.maxAge)
+}
+
 // OrderBook returns a market's bids and asks, cut to the requested depth.
 func (c *Client) OrderBook(ctx context.Context, symbol string, depth int) (venue.OrderBook, error) {
-	ob, err := c.orderbook(ctx, symbol)
+	ob, err := c.book(ctx, symbol)
 	if err != nil {
 		return venue.OrderBook{}, err
 	}
@@ -277,10 +308,14 @@ func (c *Client) Candles(ctx context.Context, req venue.CandleRequest) ([]venue.
 	return out, nil
 }
 
-// marketStats fetches the latest price and volume numbers for a market.
+// marketStats returns the latest price and volume numbers for a market from the cached stats of every market, asking Phoenix for the one market only when that list leaves it out.
 func (c *Client) marketStats(ctx context.Context, symbol string) (marketStats, error) {
+	all, err := c.stats.GetFresh(ctx, c.maxAge)
+	if s, ok := all[baseSymbol(symbol)]; err == nil && ok {
+		return s, nil
+	}
 	var s marketStats
-	err := c.get(ctx, "/v1/market/"+url.PathEscape(baseSymbol(symbol))+"/stats/latest", nil, &s)
+	err = c.get(ctx, "/v1/market/"+url.PathEscape(baseSymbol(symbol))+"/stats/latest", nil, &s)
 	return s, err
 }
 
@@ -304,7 +339,7 @@ func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error
 	if ms, err := s.TimestampMs.Int64(); err == nil {
 		t.Time = time.UnixMilli(ms).UTC()
 	}
-	if ob, err := c.orderbook(ctx, symbol); err == nil {
+	if ob, err := c.book(ctx, symbol); err == nil {
 		if len(ob.Bids) > 0 && len(ob.Bids[0]) > 0 {
 			t.BestBid = num(ob.Bids[0][0])
 		}

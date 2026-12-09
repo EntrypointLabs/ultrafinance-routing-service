@@ -1,5 +1,6 @@
 // Package phoenix is the client for the Phoenix perpetuals exchange on Solana. It reads markets, leverage tiers and
-// accounts from Phoenix's API and checks every instruction Phoenix builds against the request before the Solana client
+// accounts from Phoenix's API, keeping the market list for PHOENIX_CATALOG_TTL and market stats and order books for
+// PHOENIX_READ_TTL so polling stays under Phoenix's rate limit, and checks every instruction Phoenix builds against the request before the Solana client
 // signs and sends it; slippage, compute unit price, SOL spend and leverage are capped by its settings.
 package phoenix
 
@@ -7,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -30,6 +32,11 @@ type Client struct {
 
 	arenaOnce sync.Once
 	arenas    map[string]map[string]bool
+
+	maxAge  time.Duration
+	configs *venue.Cache[[]MarketConfig]
+	stats   *venue.Cache[map[string]marketStats]
+	books   sync.Map
 }
 
 // New builds a Phoenix client from its settings, the shared HTTP setup and an optional Solana client.
@@ -39,10 +46,20 @@ func New(cfg Config, h venue.HTTP, sol *solana.Client, log *zap.Logger) (*Client
 		return nil, err
 	}
 	c := &Client{cfg: cfg, base: base, http: httpClient, log: log.With(zap.String("venue", string(venue.Phoenix)))}
+	c.maxAge = h.MaxPriceAge()
+	c.configs = venue.NewCache(cfg.CatalogTTL, c.loadMarketConfigs, c.stale("market list"))
+	c.stats = venue.NewCache(cfg.ReadTTL, c.loadMarketStats, c.stale("market stats"))
 	if sol != nil {
 		c.sol = sol
 	}
 	return c, nil
+}
+
+// stale returns the hook that logs a failed refresh of the named cached read while the last value is still served.
+func (c *Client) stale(what string) func(error) {
+	return func(err error) {
+		c.log.Warn("phoenix refresh failed, serving stale", zap.String("read", what), zap.Error(err))
+	}
 }
 
 // Name returns the venue name for Phoenix.

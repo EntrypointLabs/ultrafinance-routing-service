@@ -199,6 +199,7 @@ func TestEndToEnd(t *testing.T) {
 
 	t.Run("order book and ticker", func(t *testing.T) {
 		c := newTestClient(t,
+			route{method: http.MethodGet, path: "/v1/view/exchange/markets", body: "[" + marketJSON + "]"},
 			route{method: http.MethodGet, path: "/v1/view/orderbook/SOL", body: bookJSON},
 			route{method: http.MethodGet, path: "/v1/market/SOL/stats/latest", body: `{"symbol":"SOL","timestamp_ms":"1700000000000","mark_price":60.03999999999999,"oracle_price":100.05,"prev_day_mark_price":95,"open_interest":1234.5,"day_volume_usd":1000000,"day_volume_base":10000,"current_funding_rate":0.30000000000000004,"eight_hour_funding_rate":0.0008,"annualized_funding_rate":0.876}`},
 		)
@@ -608,7 +609,7 @@ func TestErrorRedaction(t *testing.T) {
 		route{method: http.MethodGet, path: "/v1/view/exchange/markets", body: `{"bad json ` + secret},
 	)
 	c.sol = &fakeSender{}
-	_, err := c.Market(context.Background(), "SOL")
+	_, err := c.MarketConfig(context.Background(), "SOL")
 	require.ErrorIs(t, err, venue.ErrUpstream)
 	assert.NotContains(t, err.Error(), secret)
 	assert.NotContains(t, err.Error(), c.cfg.APIURL)
@@ -1628,6 +1629,44 @@ func TestTraderStateShapes(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, time.UnixMilli(1764666061000).UTC(), fs[0].Time)
 		assert.Equal(t, "5", fs[0].OrderID)
+	})
+
+	t.Run("repeated display reads share one call to Phoenix", func(t *testing.T) {
+		calls := map[string]int{}
+		count := func(_ *testing.T, r *http.Request) { calls[r.URL.Path]++ }
+		c := newTestClient(t,
+			route{method: http.MethodGet, path: "/v1/view/exchange/markets", body: "[" + marketJSON + "]", check: count},
+			route{method: http.MethodGet, path: "/v1/markets/stats/latest", body: `{"markets":[{"symbol":"SOL","mark_price":60}]}`, check: count},
+			route{method: http.MethodGet, path: "/v1/view/orderbook/SOL", body: bookJSON, check: count},
+		)
+		for range 5 {
+			tk, err := c.Ticker(ctx, "SOL")
+			require.NoError(t, err)
+			assert.Equal(t, "60", tk.Mark)
+			_, err = c.OrderBook(ctx, "SOL", 1)
+			require.NoError(t, err)
+			_, err = c.Markets(ctx)
+			require.NoError(t, err)
+			_, err = c.Market(ctx, "SOL")
+			require.NoError(t, err)
+		}
+		assert.Equal(t, map[string]int{"/v1/view/exchange/markets": 1, "/v1/markets/stats/latest": 1, "/v1/view/orderbook/SOL": 1}, calls)
+		_, err := c.OrderBook(ctx, "NOPE", 1)
+		require.ErrorIs(t, err, venue.ErrNotFound)
+	})
+
+	t.Run("a wallet Phoenix has never seen has an empty history, and a missing market names no upstream path", func(t *testing.T) {
+		c := newTestClient(t)
+		orders, err := c.OrderHistory(ctx, "Unseen", 10)
+		require.NoError(t, err)
+		assert.Equal(t, []venue.Order{}, orders)
+		fills, err := c.Fills(ctx, "Unseen", 10)
+		require.NoError(t, err)
+		assert.Equal(t, []venue.Fill{}, fills)
+		_, err = c.MarketConfig(ctx, "NOPE")
+		require.ErrorIs(t, err, venue.ErrNotFound)
+		assert.NotContains(t, err.Error(), "/v1/")
+		assert.NotContains(t, err.Error(), "GET")
 	})
 }
 
