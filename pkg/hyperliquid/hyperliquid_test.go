@@ -1007,3 +1007,21 @@ func TestTickersShareOneSnapshot(t *testing.T) {
 	assert.Equal(t, 1, f.infoCalls["spotMetaAndAssetCtxs"])
 	assert.Equal(t, 3, f.infoCalls["l2Book"])
 }
+
+// TestReadErrors checks a candle interval Hyperliquid does not offer is an invalid request, and a failed read is named by its status.
+func TestReadErrors(t *testing.T) {
+	c, _ := newRESTClient(t)
+	_, err := c.Candles(context.Background(), venue.CandleRequest{Symbol: "ETH", Interval: "7q"})
+	require.ErrorIs(t, err, venue.ErrInvalidOrder)
+
+	for status, want := range map[int]error{
+		0:                              venue.ErrUpstream,
+		http.StatusBadRequest:          venue.ErrInvalidOrder,
+		http.StatusUnprocessableEntity: venue.ErrInvalidOrder,
+		http.StatusTooManyRequests:     venue.ErrRateLimited,
+		http.StatusInternalServerError: venue.ErrUpstream,
+		http.StatusServiceUnavailable:  venue.ErrUpstream,
+	} {
+		require.ErrorIs(t, readKind(status), want, status)
+	}
+}

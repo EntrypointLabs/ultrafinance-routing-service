@@ -17,6 +17,9 @@ import (
 // snapshotTTL is how long one fetch of every market's live figures is shared before the next caller fetches again.
 const snapshotTTL = time.Second
 
+// candleIntervals are the candle intervals Hyperliquid offers.
+var candleIntervals = []string{"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d", "3d", "1w", "1M"}
+
 // spotAssetOffset is added to a spot market's number to get the asset number Hyperliquid uses in orders.
 const spotAssetOffset = 10000
 
@@ -433,6 +436,9 @@ func (c *Client) Candles(ctx context.Context, req venue.CandleRequest) ([]venue.
 	interval := req.Interval
 	if interval == "" {
 		interval = c.cfg.CandleInterval
+	}
+	if err := venue.CheckInterval(interval, candleIntervals); err != nil {
+		return nil, err
 	}
 	to := req.To
 	if to.IsZero() {

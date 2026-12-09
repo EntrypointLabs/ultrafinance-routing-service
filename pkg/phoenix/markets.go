@@ -15,6 +15,9 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 )
 
+// candleIntervals are the candle intervals Phoenix offers.
+var candleIntervals = []string{"1m", "5m", "15m", "30m", "1h", "4h", "1d"}
+
 // MarketConfigs fetches the full settings of every Phoenix market.
 func (c *Client) MarketConfigs(ctx context.Context) ([]MarketConfig, error) {
 	var out []MarketConfig
@@ -237,6 +240,9 @@ func (c *Client) Trades(ctx context.Context, symbol string, limit int) ([]venue.
 func (c *Client) Candles(ctx context.Context, req venue.CandleRequest) ([]venue.Candle, error) {
 	q := url.Values{}
 	if req.Interval != "" {
+		if err := venue.CheckInterval(req.Interval, candleIntervals); err != nil {
+			return nil, err
+		}
 		q.Set("timeframe", req.Interval)
 	}
 	if !req.From.IsZero() {

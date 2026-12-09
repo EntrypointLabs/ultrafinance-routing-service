@@ -72,7 +72,7 @@ func (c *Client) exchange(ctx context.Context, account string, action any, want 
 	if err != nil {
 		return nil, err
 	}
-	data, err := c.send(ctx, "/exchange", exchangeRequest{Action: action, Nonce: nonce, Signature: sig}, venue.ErrUnconfirmed)
+	data, err := c.send(ctx, "/exchange", exchangeRequest{Action: action, Nonce: nonce, Signature: sig}, func(int) error { return venue.ErrUnconfirmed })
 	if err != nil {
 		return nil, err
 	}

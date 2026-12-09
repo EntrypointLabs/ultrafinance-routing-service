@@ -541,7 +541,7 @@ func (a *API) trades(c *gin.Context) {
 // @Description
 // @Description | Parameter | Rule |
 // @Description | --- | --- |
-// @Description | `interval` | Required. In the venue's own format, such as `1m`. |
+// @Description | `interval` | Required. Hyperliquid: `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `1d`, `3d`, `1w`, `1M`. Phoenix: `1m`, `5m`, `15m`, `30m`, `1h`, `4h`, `1d`. Anything else answers `400` `bad_request`. |
 // @Description | `from` | Unix seconds or RFC 3339. Defaults to 24 hours before `to`. |
 // @Description | `to` | Unix seconds or RFC 3339. Defaults to now. |
 // @Description | `limit` | Optional. Keeps only the most recent `limit` candles, 1 to the page maximum. |
@@ -555,7 +555,7 @@ func (a *API) trades(c *gin.Context) {
 // @Security ApiKeyAuth
 // @Param venue path string true "Venue name" Enums(world, phoenix, hyperliquid, jupiter, jupiter_pm)
 // @Param symbol path string true "Market symbol; URL-encode symbols containing : (for example xyz%3ATSLA)"
-// @Param interval query string true "Candle interval, in the venue's own format (for example 1m)"
+// @Param interval query string true "Candle interval the venue offers (for example 1m)"
 // @Param from query string false "Window start as unix seconds or RFC3339; defaults to 24 hours before to"
 // @Param to query string false "Window end as unix seconds or RFC3339; defaults to now"
 // @Param limit query int false "Keep only the most recent this many candles"

@@ -80,6 +80,8 @@ func statusError(method, path string, status int) error {
 	switch {
 	case status == http.StatusNotFound:
 		sentinel = venue.ErrNotFound
+	case status == http.StatusTooManyRequests:
+		sentinel = venue.ErrRateLimited
 	case method == http.MethodPost && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity):
 		sentinel = venue.ErrInvalidOrder
 	}

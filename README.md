@@ -40,7 +40,7 @@ The running service serves the API reference at `/docs` and the spec at `/docs/o
 | GET | `/v1/{venue}/markets/{symbol}` | token | |
 | GET | `/v1/{venue}/markets/{symbol}/orderbook?depth=` | token | depth 1-500, default 20 |
 | GET | `/v1/{venue}/markets/{symbol}/trades?limit=` | token | limit 1-1000, default 100 |
-| GET | `/v1/{venue}/markets/{symbol}/candles?interval=&from=&to=` | token | interval required; from/to as unix seconds or RFC3339, default last 24h |
+| GET | `/v1/{venue}/markets/{symbol}/candles?interval=&from=&to=` | token | interval required and one the venue offers, else 400; from/to as unix seconds or RFC3339, default last 24h |
 | GET | `/v1/{venue}/markets/{symbol}/ticker` | token | |
 | GET | `/v1/{venue}/accounts/{account}` | token + account | balances and positions |
 | GET | `/v1/{venue}/accounts/{account}/orders` | token + account | open orders |

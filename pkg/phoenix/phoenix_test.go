@@ -1855,3 +1855,16 @@ func TestMarketMetricsAndStatus(t *testing.T) {
 		assert.Equal(t, want, marketStatus(raw), raw)
 	}
 }
+
+// TestCandleIntervalAndRateLimit checks an interval Phoenix does not offer is refused before any call, and a 429 from Phoenix is a rate limit rather than an upstream fault.
+func TestCandleIntervalAndRateLimit(t *testing.T) {
+	c := newTestClient(t, route{method: http.MethodGet, path: "/v1/candles/SOL", status: http.StatusTooManyRequests, body: `{}`})
+	_, err := c.Candles(context.Background(), venue.CandleRequest{Symbol: "SOL", Interval: "1h"})
+	require.ErrorIs(t, err, venue.ErrRateLimited)
+
+	c = newTestClient(t, route{method: http.MethodGet, path: "/v1/candles/SOL", check: func(t *testing.T, _ *http.Request) {
+		t.Error("an interval Phoenix does not offer must not reach it")
+	}})
+	_, err = c.Candles(context.Background(), venue.CandleRequest{Symbol: "SOL", Interval: "7q"})
+	require.ErrorIs(t, err, venue.ErrInvalidOrder)
+}

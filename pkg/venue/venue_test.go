@@ -181,3 +181,14 @@ func TestCleanFloat(t *testing.T) {
 		assert.Equal(t, want, venue.CleanFloat(in), in)
 	}
 }
+
+// TestCheckInterval checks an offered candle interval passes and any other is an invalid request naming the offered ones.
+func TestCheckInterval(t *testing.T) {
+	offered := []string{"1m", "1h"}
+	require.NoError(t, venue.CheckInterval("1h", offered))
+	for _, interval := range []string{"", "7q", "1H"} {
+		err := venue.CheckInterval(interval, offered)
+		require.ErrorIs(t, err, venue.ErrInvalidOrder, interval)
+		assert.Contains(t, err.Error(), "1m, 1h")
+	}
+}

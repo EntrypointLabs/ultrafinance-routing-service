@@ -1339,7 +1339,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Returns a market's price candles over a time window.\n\n| Parameter | Rule |\n| --- | --- |\n| ` + "`" + `interval` + "`" + ` | Required. In the venue's own format, such as ` + "`" + `1m` + "`" + `. |\n| ` + "`" + `from` + "`" + ` | Unix seconds or RFC 3339. Defaults to 24 hours before ` + "`" + `to` + "`" + `. |\n| ` + "`" + `to` + "`" + ` | Unix seconds or RFC 3339. Defaults to now. |\n| ` + "`" + `limit` + "`" + ` | Optional. Keeps only the most recent ` + "`" + `limit` + "`" + ` candles, 1 to the page maximum. |\n\n- Candles come oldest first; ` + "`" + `start` + "`" + ` is when each bar opens.\n- ` + "`" + `from` + "`" + ` must be before ` + "`" + `to` + "`" + `, or the call answers ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Needs ` + "`" + `markets:read` + "`" + `.",
+                "description": "Returns a market's price candles over a time window.\n\n| Parameter | Rule |\n| --- | --- |\n| ` + "`" + `interval` + "`" + ` | Required. Hyperliquid: ` + "`" + `1m` + "`" + `, ` + "`" + `3m` + "`" + `, ` + "`" + `5m` + "`" + `, ` + "`" + `15m` + "`" + `, ` + "`" + `30m` + "`" + `, ` + "`" + `1h` + "`" + `, ` + "`" + `2h` + "`" + `, ` + "`" + `4h` + "`" + `, ` + "`" + `8h` + "`" + `, ` + "`" + `12h` + "`" + `, ` + "`" + `1d` + "`" + `, ` + "`" + `3d` + "`" + `, ` + "`" + `1w` + "`" + `, ` + "`" + `1M` + "`" + `. Phoenix: ` + "`" + `1m` + "`" + `, ` + "`" + `5m` + "`" + `, ` + "`" + `15m` + "`" + `, ` + "`" + `30m` + "`" + `, ` + "`" + `1h` + "`" + `, ` + "`" + `4h` + "`" + `, ` + "`" + `1d` + "`" + `. Anything else answers ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `. |\n| ` + "`" + `from` + "`" + ` | Unix seconds or RFC 3339. Defaults to 24 hours before ` + "`" + `to` + "`" + `. |\n| ` + "`" + `to` + "`" + ` | Unix seconds or RFC 3339. Defaults to now. |\n| ` + "`" + `limit` + "`" + ` | Optional. Keeps only the most recent ` + "`" + `limit` + "`" + ` candles, 1 to the page maximum. |\n\n- Candles come oldest first; ` + "`" + `start` + "`" + ` is when each bar opens.\n- ` + "`" + `from` + "`" + ` must be before ` + "`" + `to` + "`" + `, or the call answers ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -1371,7 +1371,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Candle interval, in the venue's own format (for example 1m)",
+                        "description": "Candle interval the venue offers (for example 1m)",
                         "name": "interval",
                         "in": "query",
                         "required": true

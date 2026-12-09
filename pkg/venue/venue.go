@@ -6,6 +6,9 @@ package venue
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -147,6 +150,14 @@ type CandleRequest struct {
 	Interval string
 	From     time.Time
 	To       time.Time
+}
+
+// CheckInterval refuses a candle interval the venue does not offer as an invalid request that lists the ones it does.
+func CheckInterval(interval string, offered []string) error {
+	if slices.Contains(offered, interval) {
+		return nil
+	}
+	return fmt.Errorf("%w: interval %q must be one of %s", ErrInvalidOrder, interval, strings.Join(offered, ", "))
 }
 
 // Ticker is a quick snapshot of a market's latest prices and activity.
