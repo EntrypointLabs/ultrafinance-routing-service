@@ -34,7 +34,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/config"
-	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/copytrade"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/httpapi"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/idempotency"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
@@ -271,7 +270,6 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 		CandleLookback: cfg.Server.CandleLookback,
 		JWKS:           jwks(tokens),
 		Spending:       spending,
-		Copies:         copytrade.New(db.DB),
 	})
 	guards := httpapi.NewGuards(verifier, httpapi.GuardConfig{
 		Keys:             keys,

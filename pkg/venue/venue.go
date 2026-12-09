@@ -291,7 +291,7 @@ type PlaceOrderRequest struct {
 	CopyOf       *CopyOf     `json:"copyOf,omitempty"`
 }
 
-// CopyOf marks an order as a copy of a followed trader's order, so copied volume can be counted; venues ignore it.
+// CopyOf is an older way to mark an order as a copy of a followed trader's order; it is accepted and ignored, since the copy trading engine counts copied volume.
 type CopyOf struct {
 	TraderID      string `json:"traderId"`
 	LeaderOrderID string `json:"leaderOrderId"`

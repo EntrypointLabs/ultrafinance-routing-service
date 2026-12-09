@@ -1,5 +1,5 @@
-// Holds the two reads other UltraFinance services make with their own service tokens: what agents have counted against
-// their daily limits today, and what an app's customers copied over the last days. API keys and user tokens are refused.
+// Holds the read other UltraFinance services make with their own service tokens: what agents have counted against
+// their daily limits today. API keys and user tokens are refused.
 
 package httpapi
 
@@ -15,12 +15,8 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
 )
 
-// These are the most agents one agent spend read may name, and the default and longest window of a copied volume read in days.
-const (
-	maxSpendAgents    = 200
-	defaultVolumeDays = 30
-	maxVolumeDays     = 90
-)
+// maxSpendAgents is the most agents one agent spend read may name.
+const maxSpendAgents = 200
 
 // AgentSpend is what one agent's orders have counted against its daily limit today, in USD.
 type AgentSpend struct {
@@ -32,14 +28,6 @@ type AgentSpend struct {
 type AgentSpendResponse struct {
 	Day   string       `json:"day"`
 	Items []AgentSpend `json:"items"`
-}
-
-// CopyVolumeResponse is what an app's customers copied over the last days: the USD and number of placed orders and the number skipped.
-type CopyVolumeResponse struct {
-	Days            int    `json:"days"`
-	CopiedVolumeUSD string `json:"copied_volume_usd"`
-	CopiedOrders    int    `json:"copied_orders"`
-	SkippedOrders   int    `json:"skipped_orders"`
 }
 
 // requireService lets a request through only when its caller signed in with a service token.
@@ -84,28 +72,4 @@ func (a *API) agentSpend(c *gin.Context) {
 		}
 	}
 	a.respond(c, out, nil)
-}
-
-// copyVolume returns what the customers of the app named in app_id copied over the last days.
-func (a *API) copyVolume(c *gin.Context) {
-	appID, err := strconv.Atoi(c.Query("app_id"))
-	if err != nil || appID < 1 {
-		a.respond(c, nil, httperror.BadRequest("app_id must be a positive integer"))
-		return
-	}
-	days, err := intQuery(c, "days", defaultVolumeDays, maxVolumeDays)
-	if err != nil {
-		a.respond(c, nil, err)
-		return
-	}
-	if a.cfg.Copies == nil {
-		a.respond(c, nil, httperror.New(http.StatusServiceUnavailable, CodeNotConfigured, "copied orders cannot be read right now"))
-		return
-	}
-	v, err := a.cfg.Copies.Volume(c.Request.Context(), appID, days)
-	if err != nil {
-		a.respond(c, nil, err)
-		return
-	}
-	a.respond(c, CopyVolumeResponse{Days: days, CopiedVolumeUSD: v.CopiedVolumeUSD, CopiedOrders: v.CopiedOrders, SkippedOrders: v.SkippedOrders}, nil)
 }
