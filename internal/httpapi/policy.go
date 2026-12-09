@@ -154,11 +154,11 @@ func checkLeverage(vc venue.Client, key *keyauth.Key, t wallet.Trading, market v
 		if !ok {
 			return nil
 		}
-		own := d.DefaultLeverage()
-		if own == "" {
+		own := lowest(d.DefaultLeverage())
+		if own == nil {
 			return nil
 		}
-		asked = venue.TrimDecimal(lowest(own, market.MaxLeverage).FloatString(4))
+		asked = leverageText(lowest(leverageText(own), market.MaxLeverage))
 	}
 	leverage, ok := new(big.Rat).SetString(asked)
 	if !ok {
@@ -168,21 +168,21 @@ func checkLeverage(vc venue.Client, key *keyauth.Key, t wallet.Trading, market v
 	if policy != nil {
 		limit := lowest(policy.FloatString(4), market.MaxLeverage)
 		if leverage.Cmp(limit) > 0 {
-			return httperror.New(http.StatusForbidden, CodeLeverageCapExceeded, leverageMessage(asked, limit, "allowed in this market"))
+			return httperror.New(http.StatusForbidden, CodeLeverageCapExceeded, "this order would use "+asked+"x leverage but at most "+leverageText(limit)+"x is allowed in this market")
 		}
 	}
 	if key.AgentMaxLeverage == nil {
 		return nil
 	}
 	if limit := lowest(*key.AgentMaxLeverage); limit != nil && leverage.Cmp(limit) > 0 {
-		return httperror.New(http.StatusForbidden, CodeAgentLeverageExceeded, leverageMessage(asked, limit, "this agent may use"))
+		return httperror.New(http.StatusForbidden, CodeAgentLeverageExceeded, "this order would use "+asked+"x leverage but this agent may use at most "+leverageText(limit)+"x")
 	}
 	return nil
 }
 
-// leverageMessage says which leverage an order would use and the most that is allowed.
-func leverageMessage(asked string, limit *big.Rat, whose string) string {
-	return "this order would use " + asked + "x leverage but at most " + venue.TrimDecimal(limit.FloatString(4)) + "x is " + whose
+// leverageText writes a leverage as a plain number without trailing zeros.
+func leverageText(leverage *big.Rat) string {
+	return venue.TrimDecimal(leverage.FloatString(4))
 }
 
 // lowest returns the smallest of the given decimal numbers, skipping empty and unreadable ones, or nil when none is left.

@@ -2365,7 +2365,7 @@ func TestTradingPolicy(t *testing.T) {
 		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", ""))
 		fc.maxLeverage = ""
 		msg = refused(t, srv, fc, leverageAgent, orderFor("acct1", "buy", ""), httpapi.CodeAgentLeverageExceeded)
-		assert.Contains(t, msg, "would use 20x leverage but at most 5x")
+		assert.Contains(t, msg, "would use 20x leverage but this agent may use at most 5x")
 		allowed(t, srv, fc, liveKey, orderFor("acct1", "buy", ""))
 	})
 
