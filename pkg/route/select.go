@@ -33,6 +33,7 @@ const (
 	CodeStaleBook            = "stale_book"
 	CodeInsufficientLiquid   = "insufficient_liquidity"
 	CodePricesDisagree       = "prices_disagree"
+	CodeVenuePinned          = "venue_pinned"
 )
 
 // These are the widest gap allowed between venues' prices and how many decimal places prices are written with.

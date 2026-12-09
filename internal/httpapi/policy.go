@@ -20,6 +20,7 @@ import (
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/keyauth"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/internal/spend"
+	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/route"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/wallet"
 )
@@ -29,7 +30,7 @@ const (
 	CodeLeverageCapExceeded      = "leverage_cap_exceeded"
 	CodeRegionBlocked            = "region_blocked"
 	CodeProductNotAllowedForTier = "product_not_allowed_for_tier"
-	CodeVenuePinned              = "venue_pinned"
+	CodeVenuePinned              = route.CodeVenuePinned
 	CodeAgentOrderLimitExceeded  = "agent_order_limit_exceeded"
 	CodeAgentLeverageExceeded    = "agent_leverage_exceeded"
 	CodeAgentMarketNotAllowed    = "agent_market_not_allowed"
@@ -127,12 +128,12 @@ func checkAgentMarket(key *keyauth.Key, symbol string) error {
 
 // checkCustomer refuses an opening order in a product the customer's tier does not allow, from a blocked country, or on a venue other than the one the product is pinned to.
 func checkCustomer(name venue.Name, kind venue.MarketKind, t wallet.Trading) error {
-	product, enabled := "", true
-	switch kind {
-	case venue.Perp:
-		product, enabled = wallet.ProductPerps, t.PerpsEnabled
-	case venue.Spot:
-		product, enabled = wallet.ProductSpot, t.SpotEnabled
+	product, enabled := productOf(kind), true
+	switch product {
+	case wallet.ProductPerps:
+		enabled = t.PerpsEnabled
+	case wallet.ProductSpot:
+		enabled = t.SpotEnabled
 	}
 	if !enabled {
 		return httperror.New(http.StatusForbidden, CodeProductNotAllowedForTier, "this customer's verification tier may not trade "+product)
@@ -144,6 +145,33 @@ func checkCustomer(name venue.Name, kind venue.MarketKind, t wallet.Trading) err
 		return httperror.New(http.StatusForbidden, CodeVenuePinned, product+" orders must be placed on "+pin)
 	}
 	return nil
+}
+
+// productOf names the trading policy product a market kind belongs to, or "" when the policy has none for it.
+func productOf(kind venue.MarketKind) string {
+	switch kind {
+	case venue.Perp:
+		return wallet.ProductPerps
+	case venue.Spot:
+		return wallet.ProductSpot
+	}
+	return ""
+}
+
+// routePin refuses an agent key used on a channel its agent's access does not include and returns the venue an API key caller's trading policy pins a routed product to, or "" when the caller is not an API key or nothing is pinned.
+func routePin(ctx context.Context, c *gin.Context, kind venue.MarketKind, account string) (string, error) {
+	caller, _ := keyauth.CallerFrom(c)
+	if caller.Key == nil {
+		return "", nil
+	}
+	if err := checkAgentAccess(c, caller.Key); err != nil {
+		return "", err
+	}
+	acct, err := caller.Account(ctx, account)
+	if err != nil {
+		return "", err
+	}
+	return acct.Trading.VenuePins[productOf(kind)], nil
 }
 
 // checkLeverage refuses an opening perp order whose leverage is above the trading policy's cap, which is never above the venue's own, or above the agent's; an order that names none is checked at the leverage its venue would apply.

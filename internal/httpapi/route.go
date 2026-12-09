@@ -59,8 +59,8 @@ type RouteOrder struct {
 func (a *API) registerRoutes(v1 *gin.RouterGroup, g Guards) {
 	r := v1.Group("/route")
 	r.GET("/instruments", Timeout(a.cfg.RequestTimeout), keyauth.RequireScope(apikey.ScopeMarketsRead), a.routeInstruments)
-	r.POST("/quote", Timeout(a.cfg.RequestTimeout), keyauth.RequireScope(apikey.ScopeTradingRead), a.routeQuote)
-	r.POST("/orders", keyauth.RequireScope(apikey.ScopeTradingWrite), g.Idempotency, a.routeOrder)
+	r.POST("/quote", Timeout(a.cfg.RequestTimeout), keyauth.RequireScope(apikey.ScopeTradingRead), g.Channel, a.routeQuote)
+	r.POST("/orders", keyauth.RequireScope(apikey.ScopeTradingWrite), g.Idempotency, g.Channel, a.routeOrder)
 }
 
 // routeInstruments lists the instruments routed orders can trade and each venue's market for them.
@@ -117,6 +117,7 @@ func (a *API) routeInstruments(c *gin.Context) {
 // @Description | `insufficient_liquidity` | The venue's book cannot fill the full size. |
 // @Description | `quote_failed` | The venue refused or failed to price the order. |
 // @Description | `prices_disagree` | Venues' prices are more than 5% apart. |
+// @Description | `venue_pinned` | The business pins this product to another venue in its trading policy, so only that venue is asked. |
 // @Tags routed orders
 // @Accept json
 // @Produce json
@@ -126,7 +127,7 @@ func (a *API) routeInstruments(c *gin.Context) {
 // @Success 200 {object} route.Quote
 // @Failure 400 {object} httperror.Response "Invalid input, an unknown instrument or a routed spot sell"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
-// @Failure 403 {object} httperror.Response "Caller may not act on one of the accounts, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
+// @Failure 403 {object} httperror.Response "Caller may not act on one of the accounts, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, and agent_access_denied for an agent key on a channel its agent may not use"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded; wait for Retry-After"
 // @Failure 503 {object} httperror.Response "API key check unavailable (auth_unavailable)"
 // @Failure 504 "Request timed out (empty body)"
@@ -137,7 +138,8 @@ func (a *API) routeQuote(c *gin.Context) {
 		a.respond(c, nil, err)
 		return
 	}
-	a.respond(c, a.price(c.Request.Context(), in, req), nil)
+	q, err := a.routeFor(c.Request.Context(), c, in, req)
+	a.respond(c, q, err)
 }
 
 // routeOrder routes an order and places it on the chosen venue the way /v1/{venue}/orders does.
@@ -163,7 +165,7 @@ func (a *API) routeQuote(c *gin.Context) {
 // @Header 200 {string} X-UF-Venue "The venue the order was placed on"
 // @Failure 400 {object} httperror.Response "Invalid input, an unknown instrument or a routed spot sell"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
-// @Failure 403 {object} httperror.Response "Caller may not act on one of the accounts, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also agent_daily_limit_exceeded"
+// @Failure 403 {object} httperror.Response "Caller may not act on one of the accounts, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also agent_access_denied, agent_daily_limit_exceeded and the other agent limit codes, and the trading policy codes leverage_cap_exceeded, region_blocked and product_not_allowed_for_tier"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 422 {object} httperror.Response "No venue can take the order (no_eligible_venue), or the chosen venue or the business's trading rules refused it"
 // @Failure 423 {object} httperror.Response "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent"
@@ -179,7 +181,11 @@ func (a *API) routeOrder(c *gin.Context) {
 		a.respond(c, nil, err)
 		return
 	}
-	q := a.price(ctx, in, req)
+	q, err := a.routeFor(ctx, c, in, req)
+	if err != nil {
+		a.respond(c, nil, err)
+		return
+	}
 	chosen, ok := q.Chosen()
 	if !ok {
 		a.respond(c, nil, httperror.New(http.StatusUnprocessableEntity, CodeNoEligibleVenue, noRouteMessage(q)))
@@ -247,15 +253,24 @@ func validateRoute(in route.Instrument, req RouteRequest) error {
 	return nil
 }
 
-// price asks every leg of the instrument at once, within RouteTimeout, and picks the best.
-func (a *API) price(ctx context.Context, in route.Instrument, req RouteRequest) route.Quote {
+// routeFor prices a routed order for the caller, keeping it on the venue the caller's trading policy pins the product to.
+func (a *API) routeFor(ctx context.Context, c *gin.Context, in route.Instrument, req RouteRequest) (route.Quote, error) {
+	pin, err := routePin(ctx, c, in.Kind, req.Accounts[0])
+	if err != nil {
+		return route.Quote{}, err
+	}
+	return a.price(ctx, in, req, pin), nil
+}
+
+// price asks every leg of the instrument at once, within RouteTimeout, and picks the best; when pin names a venue, every other venue is left out unasked.
+func (a *API) price(ctx context.Context, in route.Instrument, req RouteRequest, pin string) route.Quote {
 	ctx, cancel := context.WithTimeout(ctx, a.cfg.RouteTimeout)
 	defer cancel()
 	options := make([]route.Option, len(in.Legs))
 	var wg sync.WaitGroup
 	for i, leg := range in.Legs {
 		wg.Go(func() {
-			options[i] = a.priceLeg(ctx, in, leg, req)
+			options[i] = a.priceLeg(ctx, in, leg, req, pin)
 		})
 	}
 	wg.Wait()
@@ -266,8 +281,11 @@ func (a *API) price(ctx context.Context, in route.Instrument, req RouteRequest) 
 	return q
 }
 
-// priceLeg checks one venue can take the order for this customer and prices it, or says why not; the account and the price are read at once.
-func (a *API) priceLeg(ctx context.Context, in route.Instrument, leg route.Leg, req RouteRequest) route.Option {
+// priceLeg checks one venue can take the order for this customer and is not ruled out by a venue pin, and prices it, or says why not; the account and the price are read at once.
+func (a *API) priceLeg(ctx context.Context, in route.Instrument, leg route.Leg, req RouteRequest, pin string) route.Option {
+	if pin != "" && !strings.EqualFold(pin, string(leg.Venue)) {
+		return route.Excluded(leg, accountFor(leg.Venue, req.Accounts), route.CodeVenuePinned, "the business pins "+productOf(in.Kind)+" orders to "+pin)
+	}
 	vc, ok := a.clients[leg.Venue]
 	if !ok {
 		return route.Excluded(leg, "", route.CodeVenueUnavailable, "this venue is not connected")

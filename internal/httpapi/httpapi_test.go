@@ -1401,6 +1401,8 @@ func newKeyFakes(t *testing.T) (*keyFakes, *keyauth.Authenticator) {
 		"blocked":      {"spot_enabled": true, "perps_enabled": true, "blocked": "all"},
 		"perpsblocked": {"spot_enabled": true, "perps_enabled": true, "blocked": "perps"},
 		"pinned":       {"spot_enabled": true, "perps_enabled": true, "blocked": "", "venue_pins": gin.H{"perps": "hyperliquid", "spot": "jupiter"}},
+		"0xpinned":     {"spot_enabled": true, "perps_enabled": true, "blocked": "", "venue_pins": gin.H{"perps": "hyperliquid"}},
+		"SoLpinned":    {"spot_enabled": true, "perps_enabled": true, "blocked": "", "venue_pins": gin.H{"perps": "hyperliquid"}},
 		"capped":       {"spot_enabled": true, "perps_enabled": true, "blocked": "", "max_leverage": "20", "leverage_caps": gin.H{"crypto": "10", "stocks": "3"}},
 		"open":         open,
 	}
@@ -2337,6 +2339,38 @@ func TestTradingPolicy(t *testing.T) {
 
 		on := &fakeClient{name: venue.Hyperliquid, kind: venue.Perp}
 		allowed(t, newStoreServer(t, on, nil), on, liveKey, orderFor("pinned", "buy", ""))
+	})
+
+	t.Run("venue pins on routed orders", func(t *testing.T) {
+		hl := perpVenue(venue.Hyperliquid, "100.00", "99.90", venue.FeeRates{Venue: "0.00045", App: "0.001"})
+		phx := perpVenue(venue.Phoenix, "100.05", "99.95", venue.FeeRates{Venue: "0.00035", App: "0"})
+		_, keys := newKeyFakes(t)
+		db := testdb.New(t).DB
+		clients := map[venue.Name]venue.Client{hl.Name(): hl, phx.Name(): phx}
+		srv := newServerWith(t, &fakeClient{name: venue.World}, serverOpts{clients: clients, keys: keys, cfg: httpapi.Config{Spending: spend.New(db, 0, nil), Copies: copytrade.New(db)}})
+		body := `{"instrument":"BTC-PERP","accounts":["0xpinned","SoLpinned"],"side":"buy","size":"0.5","slippage":"0.01"}`
+
+		resp, out := doAs(t, srv, liveKey, http.MethodPost, "/v1/route/quote", "", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		assert.Contains(t, out, `"venue":"hyperliquid","symbol":"BTC"`, "the pinned venue wins although the other is cheaper")
+		assert.Contains(t, out, `"code":"venue_pinned"`)
+
+		resp, out = doAs(t, srv, liveKey, http.MethodPost, "/v1/route/orders", "pin-route-1", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		assert.Equal(t, "hyperliquid", resp.Header.Get(httpapi.VenueHeader))
+		assert.Len(t, hl.placedOrders(), 1)
+		assert.Empty(t, phx.placedOrders())
+
+		hl.state = venue.AccountState{Withdrawable: "0"}
+		resp, out = doAs(t, srv, liveKey, http.MethodPost, "/v1/route/orders", "pin-route-2", body)
+		requireCode(t, resp, out, http.StatusUnprocessableEntity, httpapi.CodeNoEligibleVenue)
+		assert.Contains(t, out, "phoenix: the business pins perps orders to hyperliquid")
+		assert.Empty(t, phx.placedOrders(), "a pinned venue that cannot take the order is never swapped for another")
+
+		resp, out = doAs(t, srv, mcpAgent, http.MethodPost, "/v1/route/quote", "", body)
+		requireCode(t, resp, out, http.StatusForbidden, apikey.CodeAgentAccessDenied)
+		resp, out = doChannel(t, srv, mcpAgent, serviceToken(t, srv.auth.trusted), http.MethodPost, "/v1/route/quote", "", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "an MCP-only agent may route through the MCP channel: "+out)
 	})
 
 	t.Run("leverage caps", func(t *testing.T) {
