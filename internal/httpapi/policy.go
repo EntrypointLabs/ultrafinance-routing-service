@@ -164,7 +164,7 @@ func checkLeverage(vc venue.Client, key *keyauth.Key, t wallet.Trading, market v
 	if !ok {
 		return nil
 	}
-	policy := lowest(t.MaxLeverage, t.LeverageCaps[marketclass.Of(req.Symbol)])
+	policy := lowest(t.MaxLeverage, t.LeverageCaps[marketclass.Of(req.Symbol, market.Extra[venue.ExtraAssetClass])])
 	if policy != nil {
 		limit := lowest(policy.FloatString(4), market.MaxLeverage)
 		if leverage.Cmp(limit) > 0 {

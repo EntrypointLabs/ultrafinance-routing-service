@@ -177,7 +177,7 @@ An order that only closes a position, `reduceOnly` or a sell of spot or predicti
 | `403` | `product_not_allowed_for_tier` | the customer's tier may not trade perps, or spot |
 | `403` | `region_blocked` | the customer's country is blocked, for everything or for perps |
 | `403` | `venue_pinned` | perps, or spot, are pinned to another venue; the message names it |
-| `403` | `leverage_cap_exceeded` | a perp order's leverage is above the lowest of the customer's cap, the cap of the market's asset class and the venue's own maximum |
+| `403` | `leverage_cap_exceeded` | a perp order's leverage is above the lowest of the customer's cap, the cap of the market's asset class (the venue's own class in `extra.assetClass` when it names one, else read from the symbol) and the venue's own maximum |
 | `403` | `agent_leverage_exceeded` | a perp order's leverage is above the agent's |
 | `403` | `agent_order_limit_exceeded` | orders only: the order is priced above the agent's per-order limit |
 | `403` | `agent_daily_limit_exceeded` | orders only: the order would take the agent's UTC day past its daily limit |

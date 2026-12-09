@@ -133,6 +133,9 @@ type Market struct {
 	Extra                 map[string]string `json:"extra,omitempty"`
 }
 
+// ExtraAssetClass is the key of a market's Extra that holds the venue's own name for its asset class, when the venue gives one.
+const ExtraAssetClass = "assetClass"
+
 // Level is one price and the total size available at that price.
 type Level struct {
 	Price string `json:"price"`

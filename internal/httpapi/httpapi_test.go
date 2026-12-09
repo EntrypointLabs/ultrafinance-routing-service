@@ -264,6 +264,7 @@ type fakeClient struct {
 
 	kind        venue.MarketKind
 	maxLeverage string
+	assetClass  string
 	marketReads atomic.Int32
 
 	mu          sync.Mutex
@@ -290,11 +291,15 @@ func (f *fakeClient) Markets(context.Context) ([]venue.Market, error) {
 	return []venue.Market{{Venue: f.name, Symbol: "BTC-USD"}}, f.err
 }
 
-// Market counts the read, records the symbol asked for and returns a market with that symbol and the preset kind and highest leverage.
+// Market counts the read, records the symbol asked for and returns a market with that symbol and the preset kind, highest leverage and venue asset class.
 func (f *fakeClient) Market(_ context.Context, s string) (venue.Market, error) {
 	f.marketReads.Add(1)
 	f.gotSymbol = s
-	return venue.Market{Venue: f.name, Symbol: s, Kind: f.kind, MaxLeverage: f.maxLeverage}, f.err
+	m := venue.Market{Venue: f.name, Symbol: s, Kind: f.kind, MaxLeverage: f.maxLeverage}
+	if f.assetClass != "" {
+		m.Extra = map[string]string{venue.ExtraAssetClass: f.assetClass}
+	}
+	return m, f.err
 }
 
 // OrderBook records the symbol and depth asked for and returns a one-level book.
@@ -2352,6 +2357,18 @@ func TestTradingPolicy(t *testing.T) {
 		assert.Contains(t, msg, "at most 5x", "the cap is never above the venue's own")
 		fc.kind, fc.maxLeverage = venue.Spot, ""
 		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"11"`))
+	})
+
+	t.Run("venue asset class picks the leverage cap", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp, assetClass: "equities"}
+		srv := newStoreServer(t, fc, nil)
+		msg := refused(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"4"`), httpapi.CodeLeverageCapExceeded)
+		assert.Contains(t, msg, "at most 3x", "a market the venue calls equities is held to the stocks cap whatever its symbol")
+		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"3"`))
+		fc.assetClass = ""
+		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"10"`))
+		msg = refused(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"11"`), httpapi.CodeLeverageCapExceeded)
+		assert.Contains(t, msg, "at most 10x", "without a venue class the symbol decides")
 	})
 
 	t.Run("venue default leverage", func(t *testing.T) {

@@ -146,7 +146,7 @@ func toMarket(m MarketConfig, s marketStats, hasStats bool) venue.Market {
 		out.Title = *m.Metadata.Name
 	}
 	if m.Metadata != nil && m.Metadata.AssetClass != nil {
-		out.Extra["assetClass"] = *m.Metadata.AssetClass
+		out.Extra[venue.ExtraAssetClass] = *m.Metadata.AssetClass
 	}
 	return out
 }
