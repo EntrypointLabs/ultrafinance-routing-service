@@ -1,7 +1,8 @@
 // Cache keeps one slow-to-load value, such as a market list or price table. Callers that arrive while a load runs
 // share it, and an out-of-date value is served while a single refresh runs in the background. A failed refresh keeps
-// the old value; only the first load can fail callers. GetFresh adds a max age for values that must not be trusted
-// once old: past it, the caller waits for the running refresh and fails with ErrUpstream if the value is still too old.
+// the old value and waits a full time to live before the next try; only the first load can fail callers. GetFresh adds a max age for values that must not be trusted
+// once old: past it, the caller starts a refresh if none runs, waits for it and fails with ErrUpstream if the value is
+// still too old.
 
 package venue
 
@@ -48,12 +49,7 @@ func (c *Cache[T]) Get(ctx context.Context) (T, error) {
 		c.mu.Unlock()
 		return v, nil
 	}
-	run := c.running
-	if run == nil {
-		run = &cacheLoad[T]{done: make(chan struct{})}
-		c.running = run
-		go c.refresh(context.WithoutCancel(ctx), run)
-	}
+	run := c.start(ctx)
 	if c.loaded {
 		v := c.val
 		c.mu.Unlock()
@@ -69,6 +65,15 @@ func (c *Cache[T]) Get(ctx context.Context) (T, error) {
 	}
 }
 
+// start returns the load that is running, starting one when none is; the caller holds the lock.
+func (c *Cache[T]) start(ctx context.Context) *cacheLoad[T] {
+	if c.running == nil {
+		c.running = &cacheLoad[T]{done: make(chan struct{})}
+		go c.refresh(context.WithoutCancel(ctx), c.running)
+	}
+	return c.running
+}
+
 // GetFresh returns the cached value like Get, but refuses with ErrUpstream a value loaded more than maxAge ago, after
 // waiting for any refresh already running to finish.
 func (c *Cache[T]) GetFresh(ctx context.Context, maxAge time.Duration) (T, error) {
@@ -79,6 +84,9 @@ func (c *Cache[T]) GetFresh(ctx context.Context, maxAge time.Duration) (T, error
 	}
 	c.mu.Lock()
 	age, run := time.Since(c.loadAt), c.running
+	if age > maxAge {
+		run = c.start(ctx)
+	}
 	c.mu.Unlock()
 	if age <= maxAge {
 		return v, nil
@@ -106,7 +114,7 @@ func (c *Cache[T]) Expire() {
 	c.mu.Unlock()
 }
 
-// refresh runs one load and saves its value, keeping the old value if the load fails.
+// refresh runs one load and saves its value; a failed load keeps the old value and is not tried again until the time to live has passed.
 func (c *Cache[T]) refresh(ctx context.Context, run *cacheLoad[T]) {
 	v, err := c.load(ctx)
 	c.mu.Lock()
@@ -115,6 +123,7 @@ func (c *Cache[T]) refresh(ctx context.Context, run *cacheLoad[T]) {
 		now := time.Now()
 		c.val, c.loaded, c.fetched, c.loadAt = v, true, now, now
 	case c.loaded:
+		c.fetched = time.Now()
 		if c.onStale != nil {
 			c.onStale(err)
 		}

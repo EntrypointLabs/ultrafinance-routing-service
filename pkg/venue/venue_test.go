@@ -101,6 +101,32 @@ func TestCacheGetFresh(t *testing.T) {
 	})
 }
 
+// TestCacheSpacesFailedRefreshes checks a failed refresh is not tried again on every read, only once the time to live has passed.
+func TestCacheSpacesFailedRefreshes(t *testing.T) {
+	var loads atomic.Int32
+	c := venue.NewCache(time.Hour, func(context.Context) (int, error) {
+		if loads.Add(1) > 1 {
+			return 0, venue.ErrRateLimited
+		}
+		return 7, nil
+	}, func(error) {})
+	ctx := context.Background()
+	v, err := c.Get(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 7, v)
+	c.Expire()
+	_, err = c.Get(ctx)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return loads.Load() == 2 }, time.Second, time.Millisecond)
+	for range 20 {
+		v, err = c.Get(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 7, v)
+		time.Sleep(time.Millisecond)
+	}
+	require.EqualValues(t, 2, loads.Load())
+}
+
 // TestCheckPrice checks a trade is refused only when it gets back more than the allowed share less than it pays.
 func TestCheckPrice(t *testing.T) {
 	tests := []struct {
