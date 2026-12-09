@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -168,4 +169,17 @@ func AddDecimal(a, b string) string {
 		return ""
 	}
 	return x.Add(x, y).RatString()
+}
+
+// CleanFloat rounds a venue's floating point number to 15 significant digits, so 60.03999999999999 reads 60.04, and returns other text unchanged.
+func CleanFloat(s string) string {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return s
+	}
+	rounded, err := strconv.ParseFloat(strconv.FormatFloat(f, 'g', 15, 64), 64)
+	if err != nil {
+		return s
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }

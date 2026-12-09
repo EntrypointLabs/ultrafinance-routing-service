@@ -200,7 +200,7 @@ func TestEndToEnd(t *testing.T) {
 	t.Run("order book and ticker", func(t *testing.T) {
 		c := newTestClient(t,
 			route{method: http.MethodGet, path: "/v1/view/orderbook/SOL", body: bookJSON},
-			route{method: http.MethodGet, path: "/v1/market/SOL/stats/latest", body: `{"symbol":"SOL","timestamp_ms":"1700000000000","mark_price":100.1,"oracle_price":100.05,"prev_day_mark_price":95,"open_interest":1234.5,"day_volume_usd":1000000,"day_volume_base":10000,"current_funding_rate":0.0001,"eight_hour_funding_rate":0.0008,"annualized_funding_rate":0.876}`},
+			route{method: http.MethodGet, path: "/v1/market/SOL/stats/latest", body: `{"symbol":"SOL","timestamp_ms":"1700000000000","mark_price":60.03999999999999,"oracle_price":100.05,"prev_day_mark_price":95,"open_interest":1234.5,"day_volume_usd":1000000,"day_volume_base":10000,"current_funding_rate":0.30000000000000004,"eight_hour_funding_rate":0.0008,"annualized_funding_rate":0.876}`},
 		)
 		ob, err := c.OrderBook(context.Background(), "SOL-PERP", 1)
 		require.NoError(t, err)
@@ -210,10 +210,10 @@ func TestEndToEnd(t *testing.T) {
 
 		tk, err := c.Ticker(context.Background(), "SOL")
 		require.NoError(t, err)
-		assert.Equal(t, "100.1", tk.Mark)
+		assert.Equal(t, "60.04", tk.Mark, "floating point noise from Phoenix is rounded off")
 		assert.Equal(t, "99.5", tk.BestBid)
 		assert.Equal(t, "100.5", tk.BestAsk)
-		assert.Equal(t, "0.0001", tk.FundingRate)
+		assert.Equal(t, "0.3", tk.FundingRate)
 		assert.Equal(t, time.UnixMilli(1700000000000).UTC(), tk.Time)
 	})
 

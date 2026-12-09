@@ -105,8 +105,8 @@ func toMarket(m MarketConfig, s marketStats, hasStats bool) venue.Market {
 		},
 	}
 	if hasStats {
-		out.Volume24hUSD = venue.USD(s.DayVolumeUSD.String())
-		out.OpenInterestUSD = venue.USDProduct(s.OpenInterest.String(), s.MarkPrice.String())
+		out.Volume24hUSD = venue.USD(num(s.DayVolumeUSD))
+		out.OpenInterestUSD = venue.USDProduct(num(s.OpenInterest), num(s.MarkPrice))
 	}
 	var maxLev *big.Rat
 	for _, t := range m.LeverageTiers {
@@ -188,6 +188,11 @@ func (c *Client) OrderBook(ctx context.Context, symbol string, depth int) (venue
 	}, nil
 }
 
+// num returns a number Phoenix sent as text without its floating point noise.
+func num(n json.Number) string {
+	return venue.CleanFloat(n.String())
+}
+
 // toLevels turns raw price and size pairs into book levels, keeping at most depth of them.
 func toLevels(in [][]json.Number, depth int) []venue.Level {
 	if depth > 0 && len(in) > depth {
@@ -198,7 +203,7 @@ func toLevels(in [][]json.Number, depth int) []venue.Level {
 		if len(l) < 2 {
 			continue
 		}
-		out = append(out, venue.Level{Price: l[0].String(), Size: l[1].String()})
+		out = append(out, venue.Level{Price: num(l[0]), Size: num(l[1])})
 	}
 	return out
 }
@@ -220,7 +225,7 @@ func (c *Client) Trades(ctx context.Context, symbol string, limit int) ([]venue.
 			Symbol: f.MarketSymbol,
 			ID:     f.TransactionSignature,
 			Side:   side,
-			Price:  f.Price,
+			Price:  venue.CleanFloat(f.Price),
 			Size:   size,
 			Time:   parseTime(string(f.Timestamp)),
 		})
@@ -249,16 +254,16 @@ func (c *Client) Candles(ctx context.Context, req venue.CandleRequest) ([]venue.
 	for _, k := range res {
 		vol := "0"
 		if k.Volume != nil {
-			vol = k.Volume.String()
+			vol = num(*k.Volume)
 		}
 		out = append(out, venue.Candle{
 			Venue:    venue.Phoenix,
 			Symbol:   sym,
 			Interval: req.Interval,
-			Open:     k.Open.String(),
-			High:     k.High.String(),
-			Low:      k.Low.String(),
-			Close:    k.Close.String(),
+			Open:     num(k.Open),
+			High:     num(k.High),
+			Low:      num(k.Low),
+			Close:    num(k.Close),
 			Volume:   vol,
 			Start:    time.UnixMilli(k.Time).UTC(),
 		})
@@ -282,12 +287,12 @@ func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error
 	t := venue.Ticker{
 		Venue:        venue.Phoenix,
 		Symbol:       s.Symbol,
-		Mark:         s.MarkPrice.String(),
-		Last:         s.MarkPrice.String(),
-		Index:        s.OraclePrice.String(),
-		Volume24h:    s.DayVolumeUSD.String(),
-		OpenInterest: s.OpenInterest.String(),
-		FundingRate:  s.CurrentFundingRate.String(),
+		Mark:         num(s.MarkPrice),
+		Last:         num(s.MarkPrice),
+		Index:        num(s.OraclePrice),
+		Volume24h:    num(s.DayVolumeUSD),
+		OpenInterest: num(s.OpenInterest),
+		FundingRate:  num(s.CurrentFundingRate),
 		Time:         time.Now().UTC(),
 	}
 	if ms, err := s.TimestampMs.Int64(); err == nil {
@@ -295,10 +300,10 @@ func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error
 	}
 	if ob, err := c.orderbook(ctx, symbol); err == nil {
 		if len(ob.Bids) > 0 && len(ob.Bids[0]) > 0 {
-			t.BestBid = ob.Bids[0][0].String()
+			t.BestBid = num(ob.Bids[0][0])
 		}
 		if len(ob.Asks) > 0 && len(ob.Asks[0]) > 0 {
-			t.BestAsk = ob.Asks[0][0].String()
+			t.BestAsk = num(ob.Asks[0][0])
 		}
 	}
 	return t, nil

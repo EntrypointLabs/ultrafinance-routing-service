@@ -164,3 +164,20 @@ func TestSwapSpend(t *testing.T) {
 	assert.Equal(t, "25.5", venue.SwapSpend(venue.PlaceOrderRequest{Side: venue.Buy, Size: "25.5"}))
 	assert.Equal(t, "0", venue.SwapSpend(venue.PlaceOrderRequest{Side: venue.Sell, Size: "40"}))
 }
+
+// TestCleanFloat checks floating point noise is rounded off while exact numbers and non-numbers keep their value.
+func TestCleanFloat(t *testing.T) {
+	for in, want := range map[string]string{
+		"60.03999999999999":   "60.04",
+		"0.30000000000000004": "0.3",
+		"72.82":               "72.82",
+		"100":                 "100",
+		"1e-05":               "0.00001",
+		"-0.02":               "-0.02",
+		"123456.789":          "123456.789",
+		"":                    "",
+		"n/a":                 "n/a",
+	} {
+		assert.Equal(t, want, venue.CleanFloat(in), in)
+	}
+}
