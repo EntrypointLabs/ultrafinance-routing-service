@@ -137,7 +137,7 @@ func serviceToken(t *testing.T, s *auth.Signer) string {
 	return tok
 }
 
-// serverOpts holds optional settings for a test server.
+// serverOpts holds optional settings for a test server; wrap, when set, serves its venue in place of the fake one, and clients replaces both.
 type serverOpts struct {
 	clients map[venue.Name]venue.Client
 	keys    *keyauth.Authenticator
@@ -261,6 +261,10 @@ type fakeClient struct {
 	swap     bool
 	spendErr error
 
+	kind        venue.MarketKind
+	maxLeverage string
+	marketReads atomic.Int32
+
 	mu          sync.Mutex
 	gotClientID string
 	placeCtxErr error
@@ -285,10 +289,11 @@ func (f *fakeClient) Markets(context.Context) ([]venue.Market, error) {
 	return []venue.Market{{Venue: f.name, Symbol: "BTC-USD"}}, f.err
 }
 
-// Market records the symbol asked for and returns a market with that symbol.
+// Market counts the read, records the symbol asked for and returns a market with that symbol and the preset kind and highest leverage.
 func (f *fakeClient) Market(_ context.Context, s string) (venue.Market, error) {
+	f.marketReads.Add(1)
 	f.gotSymbol = s
-	return venue.Market{Venue: f.name, Symbol: s}, f.err
+	return venue.Market{Venue: f.name, Symbol: s, Kind: f.kind, MaxLeverage: f.maxLeverage}, f.err
 }
 
 // OrderBook records the symbol and depth asked for and returns a one-level book.
@@ -344,11 +349,14 @@ func (f *fakeClient) Quote(_ context.Context, r venue.PlaceOrderRequest) (venue.
 	return venue.Quote{Symbol: r.Symbol}, f.err
 }
 
-// SpendUSD counts the call and prices the order like a swap venue when swap is set, else at its size times its price.
+// SpendUSD counts the call and prices the order like a swap venue when swap is set, else at its size times its price, and a reduce-only order at nothing.
 func (f *fakeClient) SpendUSD(_ context.Context, r venue.PlaceOrderRequest) (string, error) {
 	f.priced.Add(1)
 	if f.spendErr != nil {
 		return "", f.spendErr
+	}
+	if r.ReduceOnly {
+		return "0", nil
 	}
 	if f.swap || r.Price == "" {
 		return venue.SwapSpend(r), nil
@@ -1333,6 +1341,17 @@ const (
 	zeroAgent   = "uf_ak_live_zero.secret"
 )
 
+// These are agent keys with an allowance beyond a daily limit: one for MCP only, one for the REST API only, one that may open orders in ETH-USD alone, one held to 5x leverage and one with a 50 USD per-order and 100 USD daily limit.
+const (
+	mcpAgent      = "uf_ak_live_mcp.secret"
+	apiAgent      = "uf_ak_live_api.secret"
+	marketAgent   = "uf_ak_live_market.secret"
+	leverageAgent = "uf_ak_live_lev.secret"
+	orderAgent    = "uf_ak_live_order.secret"
+	orderAgentID  = "0193f6a2-0000-7000-8000-000000000004"
+	otherAgentID  = "0193f6a2-0000-7000-8000-000000000005"
+)
+
 // These are the agents behind the agent keys: one with a 100 USD daily limit, one with none and one with a zero limit.
 const (
 	limitedAgentID = "0193f6a2-0000-7000-8000-000000000001"
@@ -1340,7 +1359,7 @@ const (
 	zeroAgentID    = "0193f6a2-0000-7000-8000-000000000003"
 )
 
-// keyFakes are stand-ins for the vendoring and wallet services that count their calls and can be taken down.
+// keyFakes are stand-ins for the vendoring and wallet services that count their calls and can be taken down; the wallet answers acct1 as an older wallet does, without a trading policy, and the other accounts of app 12 with theirs.
 type keyFakes struct {
 	verifies   atomic.Int32
 	ownerships atomic.Int32
@@ -1361,6 +1380,23 @@ func newKeyFakes(t *testing.T) (*keyFakes, *keyauth.Authenticator) {
 		agentKey:    {"key_id": "uf_ak_live_bot", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": limitedAgentID, "agent_spend_limit_usd_day": "100.00"},
 		freeAgent:   {"key_id": "uf_ak_live_free", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": freeAgentID},
 		zeroAgent:   {"key_id": "uf_ak_live_zero", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": zeroAgentID, "agent_spend_limit_usd_day": "0.00"},
+
+		mcpAgent:      {"key_id": "uf_ak_live_mcp", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": otherAgentID, "agent_access": apikey.AgentAccessMCP},
+		apiAgent:      {"key_id": "uf_ak_live_api", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": otherAgentID, "agent_access": apikey.AgentAccessAPI},
+		marketAgent:   {"key_id": "uf_ak_live_market", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": otherAgentID, "agent_access": apikey.AgentAccessBoth, "agent_allowed_markets": []string{"eth-usd"}},
+		leverageAgent: {"key_id": "uf_ak_live_lev", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": otherAgentID, "agent_access": apikey.AgentAccessBoth, "agent_max_leverage": "5"},
+		orderAgent:    {"key_id": "uf_ak_live_order", "app_id": 12, "kind": "agent", "mode": "live", "scopes": all, "agent_id": orderAgentID, "agent_access": apikey.AgentAccessBoth, "agent_order_limit_usd": "50", "agent_spend_limit_usd_day": "100"},
+	}
+	open := gin.H{"spot_enabled": true, "perps_enabled": true, "max_leverage": nil, "blocked": ""}
+	accounts := map[string]gin.H{
+		"acct1":        nil,
+		"noperps":      {"spot_enabled": true, "perps_enabled": false, "blocked": ""},
+		"nospot":       {"spot_enabled": false, "perps_enabled": true, "blocked": ""},
+		"blocked":      {"spot_enabled": true, "perps_enabled": true, "blocked": "all"},
+		"perpsblocked": {"spot_enabled": true, "perps_enabled": true, "blocked": "perps"},
+		"pinned":       {"spot_enabled": true, "perps_enabled": true, "blocked": "", "venue_pins": gin.H{"perps": "hyperliquid", "spot": "jupiter"}},
+		"capped":       {"spot_enabled": true, "perps_enabled": true, "blocked": "", "max_leverage": "20", "leverage_caps": gin.H{"crypto": "10", "stocks": "3"}},
+		"open":         open,
 	}
 	engine := gin.New()
 	engine.POST("/internal/v1/api-keys/verify", func(c *gin.Context) {
@@ -1384,10 +1420,19 @@ func newKeyFakes(t *testing.T) (*keyFakes, *keyauth.Authenticator) {
 		switch {
 		case f.down.Load():
 			c.JSON(http.StatusInternalServerError, gin.H{})
-		case c.Param("app_id") == "12" && c.Param("address") == "acct1":
-			c.JSON(http.StatusOK, gin.H{"customer_id": "c1", "address": "acct1"})
-		default:
+			return
+		case c.Param("app_id") != "12":
 			c.JSON(http.StatusNotFound, gin.H{"code": "account_not_found"})
+			return
+		}
+		trading, ok := accounts[c.Param("address")]
+		switch {
+		case !ok:
+			c.JSON(http.StatusNotFound, gin.H{"code": "account_not_found"})
+		case trading == nil:
+			c.JSON(http.StatusOK, gin.H{"customer_id": "c1", "address": c.Param("address")})
+		default:
+			c.JSON(http.StatusOK, gin.H{"customer_id": "c1", "address": c.Param("address"), "tier": 1, "country": "NG", "trading": trading})
 		}
 	})
 	srv := httptest.NewServer(engine)
@@ -2116,4 +2161,235 @@ func TestStopOrderValidation(t *testing.T) {
 		resp, _ := do(t, srv, http.MethodPost, "/v1/hyperliquid/quote", "", body)
 		assert.Equal(t, want, resp.StatusCode, body)
 	}
+}
+
+// defaultLeverageFake is a fake venue that sends an order naming no leverage at its own, as Phoenix does.
+type defaultLeverageFake struct {
+	*fakeClient
+	leverage string
+}
+
+// DefaultLeverage returns the leverage the fake venue applies to an order that names none.
+func (f defaultLeverageFake) DefaultLeverage() string { return f.leverage }
+
+// orderFor returns a limit order body of 1 BTC-USD at 100 for the account, with extra JSON fields appended.
+func orderFor(account, side, extra string) string {
+	return `{"account":"` + account + `","symbol":"BTC-USD","side":"` + side + `","type":"limit","size":"1","price":"100"` + extra + `}`
+}
+
+// doChannel sends a request as doAs does, with the given X-UF-Channel-Token header.
+func doChannel(t *testing.T, srv *testServer, token, channel, method, path, key, body string) (*http.Response, string) {
+	t.Helper()
+	req := newRequest(t, context.Background(), srv, token, method, path, key, body)
+	req.Header.Set(httpapi.ChannelTokenHeader, channel)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp, string(b)
+}
+
+// newStoreServer starts a test API server that signs API keys in through the fakes and counts agent spending in a fresh test database.
+func newStoreServer(t *testing.T, fc *fakeClient, vc venue.Client) *testServer {
+	t.Helper()
+	_, keys := newKeyFakes(t)
+	db := testdb.New(t).DB
+	o := serverOpts{keys: keys, cfg: httpapi.Config{Spending: spend.New(db, 0, nil)}}
+	if vc != nil {
+		o.wrap = func(*fakeClient) venue.Client { return vc }
+	}
+	return newServerWith(t, fc, o)
+}
+
+// TestTradingPolicy checks every trading policy and agent allowance refusal on both the quote and the order route: the agent's channel, its allowed markets, the tier's products, blocked countries, venue pins, leverage caps and the per-order limit. A refused order is never priced, counted or sent, orders that only close a position pass, and login tokens and customers without a policy are not checked.
+func TestTradingPolicy(t *testing.T) {
+	keyNo := 0
+	place := func(t *testing.T, srv *testServer, fc *fakeClient, token, body string) (*http.Response, string) {
+		t.Helper()
+		keyNo++
+		return doAs(t, srv, token, http.MethodPost, "/v1/"+string(fc.name)+"/orders", "policy-"+strconv.Itoa(keyNo), body)
+	}
+	refused := func(t *testing.T, srv *testServer, fc *fakeClient, token, body, code string) string {
+		t.Helper()
+		priced, placed, quoted := fc.priced.Load(), fc.placed.Load(), fc.accounts.Load()
+		resp, out := doAs(t, srv, token, http.MethodPost, "/v1/"+string(fc.name)+"/quote", "", body)
+		requireCode(t, resp, out, http.StatusForbidden, code)
+		resp, out = place(t, srv, fc, token, body)
+		requireCode(t, resp, out, http.StatusForbidden, code)
+		assert.Equal(t, priced, fc.priced.Load(), "a refused order is never priced")
+		assert.Equal(t, placed, fc.placed.Load(), "a refused order is never sent")
+		assert.Equal(t, quoted, fc.accounts.Load(), "a refused quote never reaches the venue")
+		return decodeError(t, out).Error.Message
+	}
+	allowed := func(t *testing.T, srv *testServer, fc *fakeClient, token, body string) {
+		t.Helper()
+		resp, out := doAs(t, srv, token, http.MethodPost, "/v1/"+string(fc.name)+"/quote", "", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		resp, out = place(t, srv, fc, token, body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+	}
+
+	t.Run("agent channel", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		channel := serviceToken(t, srv.auth.trusted)
+		body := orderFor("acct1", "buy", "")
+		refused(t, srv, fc, mcpAgent, body, apikey.CodeAgentAccessDenied)
+		refused(t, srv, fc, mcpAgent, orderFor("acct1", "sell", `,"reduceOnly":true`), apikey.CodeAgentAccessDenied)
+		for _, bad := range []string{"not-a-token", srv.token, serviceToken(t, srv.auth.otherAud)} {
+			resp, out := doChannel(t, srv, mcpAgent, bad, http.MethodPost, "/v1/phoenix/orders", "bad-"+strconv.Itoa(len(bad)), body)
+			requireCode(t, resp, out, http.StatusForbidden, apikey.CodeAgentAccessDenied)
+		}
+		resp, out := doChannel(t, srv, mcpAgent, channel, http.MethodPost, "/v1/phoenix/quote", "", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		resp, out = doChannel(t, srv, mcpAgent, channel, http.MethodPost, "/v1/phoenix/orders", "mcp-1", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+
+		allowed(t, srv, fc, apiAgent, body)
+		resp, out = doChannel(t, srv, apiAgent, channel, http.MethodPost, "/v1/phoenix/quote", "", body)
+		requireCode(t, resp, out, http.StatusForbidden, apikey.CodeAgentAccessDenied)
+		resp, out = doChannel(t, srv, apiAgent, channel, http.MethodPost, "/v1/phoenix/orders", "api-1", body)
+		requireCode(t, resp, out, http.StatusForbidden, apikey.CodeAgentAccessDenied)
+		resp, out = doChannel(t, srv, liveKey, channel, http.MethodPost, "/v1/phoenix/orders", "secret-1", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "only agent keys are held to a channel: "+out)
+		resp, out = doChannel(t, srv, freeAgent, channel, http.MethodPost, "/v1/phoenix/orders", "free-1", body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "an agent whose reply names no access may use both: "+out)
+		assert.EqualValues(t, 4, fc.placed.Load())
+	})
+
+	t.Run("agent allowed markets", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		msg := refused(t, srv, fc, marketAgent, orderFor("acct1", "buy", ""), httpapi.CodeAgentMarketNotAllowed)
+		assert.Contains(t, msg, "BTC-USD")
+		allowed(t, srv, fc, marketAgent, strings.Replace(orderFor("acct1", "buy", ""), "BTC-USD", "ETH-USD", 1))
+		allowed(t, srv, fc, marketAgent, orderFor("acct1", "sell", `,"reduceOnly":true`))
+		fc.kind = venue.Spot
+		refused(t, srv, fc, marketAgent, orderFor("acct1", "buy", ""), httpapi.CodeAgentMarketNotAllowed)
+		allowed(t, srv, fc, marketAgent, orderFor("acct1", "sell", ""))
+	})
+
+	t.Run("tier products", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		refused(t, srv, fc, liveKey, orderFor("noperps", "buy", ""), httpapi.CodeProductNotAllowedForTier)
+		refused(t, srv, fc, liveKey, orderFor("noperps", "sell", ""), httpapi.CodeProductNotAllowedForTier)
+		allowed(t, srv, fc, liveKey, orderFor("noperps", "sell", `,"reduceOnly":true`))
+		allowed(t, srv, fc, liveKey, orderFor("nospot", "buy", ""))
+		fc.kind = venue.Spot
+		allowed(t, srv, fc, liveKey, orderFor("noperps", "buy", ""))
+		refused(t, srv, fc, liveKey, orderFor("nospot", "buy", ""), httpapi.CodeProductNotAllowedForTier)
+		allowed(t, srv, fc, liveKey, orderFor("nospot", "sell", ""))
+		fc.kind = venue.Prediction
+		allowed(t, srv, fc, liveKey, orderFor("nospot", "buy", ""))
+	})
+
+	t.Run("blocked countries", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		refused(t, srv, fc, liveKey, orderFor("blocked", "buy", ""), httpapi.CodeRegionBlocked)
+		refused(t, srv, fc, liveKey, orderFor("perpsblocked", "buy", ""), httpapi.CodeRegionBlocked)
+		allowed(t, srv, fc, liveKey, orderFor("blocked", "sell", `,"reduceOnly":true`))
+		fc.kind = venue.Spot
+		refused(t, srv, fc, liveKey, orderFor("blocked", "buy", ""), httpapi.CodeRegionBlocked)
+		allowed(t, srv, fc, liveKey, orderFor("blocked", "sell", ""))
+		allowed(t, srv, fc, liveKey, orderFor("perpsblocked", "buy", ""))
+	})
+
+	t.Run("venue pins", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		msg := refused(t, srv, fc, liveKey, orderFor("pinned", "buy", ""), httpapi.CodeVenuePinned)
+		assert.Contains(t, msg, "hyperliquid")
+		allowed(t, srv, fc, liveKey, orderFor("pinned", "sell", `,"reduceOnly":true`))
+		fc.kind = venue.Spot
+		msg = refused(t, srv, fc, liveKey, orderFor("pinned", "buy", ""), httpapi.CodeVenuePinned)
+		assert.Contains(t, msg, "jupiter")
+		fc.kind = venue.Prediction
+		allowed(t, srv, fc, liveKey, orderFor("pinned", "buy", ""))
+
+		on := &fakeClient{name: venue.Hyperliquid, kind: venue.Perp}
+		allowed(t, newStoreServer(t, on, nil), on, liveKey, orderFor("pinned", "buy", ""))
+	})
+
+	t.Run("leverage caps", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Hyperliquid, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		msg := refused(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"11"`), httpapi.CodeLeverageCapExceeded)
+		assert.Contains(t, msg, "would use 11x leverage but at most 10x")
+		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"10"`))
+		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", ""))
+		allowed(t, srv, fc, liveKey, orderFor("capped", "sell", `,"reduceOnly":true,"leverage":"50"`))
+		stock := strings.Replace(orderFor("capped", "buy", `,"leverage":"4"`), "BTC-USD", "AAPLx-USD", 1)
+		refused(t, srv, fc, liveKey, stock, httpapi.CodeLeverageCapExceeded)
+		forex := strings.Replace(orderFor("capped", "buy", `,"leverage":"20"`), "BTC-USD", "EUR-USD", 1)
+		allowed(t, srv, fc, liveKey, forex)
+		refused(t, srv, fc, liveKey, strings.Replace(forex, `"20"`, `"20.5"`, 1), httpapi.CodeLeverageCapExceeded)
+		fc.maxLeverage = "5"
+		msg = refused(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"8"`), httpapi.CodeLeverageCapExceeded)
+		assert.Contains(t, msg, "at most 5x", "the cap is never above the venue's own")
+		fc.kind, fc.maxLeverage = venue.Spot, ""
+		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"11"`))
+	})
+
+	t.Run("venue default leverage", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, defaultLeverageFake{fakeClient: fc, leverage: "20"})
+		msg := refused(t, srv, fc, liveKey, orderFor("capped", "buy", ""), httpapi.CodeLeverageCapExceeded)
+		assert.Contains(t, msg, "would use 20x leverage but at most 10x")
+		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", `,"leverage":"10"`))
+		allowed(t, srv, fc, liveKey, orderFor("capped", "sell", `,"reduceOnly":true`))
+		fc.maxLeverage = "8"
+		allowed(t, srv, fc, liveKey, orderFor("capped", "buy", ""))
+		fc.maxLeverage = ""
+		msg = refused(t, srv, fc, leverageAgent, orderFor("acct1", "buy", ""), httpapi.CodeAgentLeverageExceeded)
+		assert.Contains(t, msg, "would use 20x leverage but at most 5x")
+		allowed(t, srv, fc, liveKey, orderFor("acct1", "buy", ""))
+	})
+
+	t.Run("agent leverage", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Hyperliquid, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		refused(t, srv, fc, leverageAgent, orderFor("acct1", "buy", `,"leverage":"6"`), httpapi.CodeAgentLeverageExceeded)
+		allowed(t, srv, fc, leverageAgent, orderFor("acct1", "buy", `,"leverage":"5"`))
+		allowed(t, srv, fc, leverageAgent, orderFor("acct1", "buy", ""))
+		refused(t, srv, fc, leverageAgent, orderFor("capped", "buy", `,"leverage":"11"`), httpapi.CodeLeverageCapExceeded)
+	})
+
+	t.Run("agent per-order limit prices once and reserves nothing when refused", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, nil)
+		over := orderOf("buy", "0.6", "100")
+		resp, out := doAs(t, srv, orderAgent, http.MethodPost, "/v1/phoenix/quote", "", over)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "a quote moves nothing: "+out)
+		resp, out = place(t, srv, fc, orderAgent, over)
+		requireCode(t, resp, out, http.StatusForbidden, httpapi.CodeAgentOrderLimitExceeded)
+		assert.Equal(t, "this order needs 60.00 USD but the agent may move at most 50.00 USD per order", decodeError(t, out).Error.Message)
+		assert.EqualValues(t, 1, fc.priced.Load())
+		assert.Zero(t, fc.placed.Load())
+
+		for range 2 {
+			resp, out = place(t, srv, fc, orderAgent, orderOf("buy", "0.5", "100"))
+			require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		}
+		assert.EqualValues(t, 3, fc.priced.Load(), "each order is priced once for both limits")
+		resp, out = place(t, srv, fc, orderAgent, orderOf("buy", "0.1", "100"))
+		requireCode(t, resp, out, http.StatusForbidden, httpapi.CodeAgentDailyLimitExceeded)
+		resp, out = place(t, srv, fc, orderAgent, orderFor("acct1", "sell", `,"reduceOnly":true`))
+		require.Equal(t, http.StatusOK, resp.StatusCode, "a closing order spends nothing: "+out)
+	})
+
+	t.Run("login tokens and customers without a policy are not checked", func(t *testing.T) {
+		fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
+		srv := newStoreServer(t, fc, defaultLeverageFake{fakeClient: fc, leverage: "20"})
+		user := srv.auth.userToken(t, "user-b", "capped", "blocked")
+		allowed(t, srv, fc, user, orderFor("capped", "buy", `,"leverage":"100"`))
+		allowed(t, srv, fc, user, orderFor("blocked", "buy", ""))
+		allowed(t, srv, fc, liveKey, orderFor("acct1", "buy", `,"leverage":"100"`))
+		allowed(t, srv, fc, liveKey, orderFor("open", "buy", `,"leverage":"100"`))
+		allowed(t, srv, fc, freeAgent, orderFor("acct1", "buy", ""))
+		assert.Zero(t, fc.marketReads.Load(), "an order nothing restricts needs no market read")
+		assert.Zero(t, fc.priced.Load())
+	})
 }

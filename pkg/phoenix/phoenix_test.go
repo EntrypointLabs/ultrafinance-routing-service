@@ -1198,6 +1198,7 @@ func TestOrderHardening(t *testing.T) {
 		assert.Equal(t, "20", fs.trade.Leverage)
 
 		c.cfg.MaxLeverage = "3"
+		assert.Equal(t, "3", c.DefaultLeverage(), "an order that names no leverage is sent at the cap")
 		req.Leverage = "4"
 		_, err = c.PlaceOrder(context.Background(), req)
 		assert.ErrorIs(t, err, venue.ErrInvalidOrder)

@@ -72,10 +72,11 @@ func New(clients map[venue.Name]venue.Client, log *zap.Logger, cfg Config) *API 
 	return &API{clients: clients, log: log, errors: NewErrorMapper(), cfg: cfg}
 }
 
-// Guards holds the login, rate limit and repeat-request checks placed in front of routes, whether the rate limit has
-// lost the business Redis, and the API key checker behind Auth for routes that sign callers in another way.
+// Guards holds the login, rate limit and repeat-request checks placed in front of routes, the check that marks calls made through MCP, whether the
+// rate limit has lost the business Redis, and the API key checker behind Auth for routes that sign callers in another way.
 type Guards struct {
 	Auth        gin.HandlerFunc
+	Channel     gin.HandlerFunc
 	RateLimit   gin.HandlerFunc
 	Idempotency gin.HandlerFunc
 	Degraded    func() bool
@@ -95,7 +96,7 @@ type GuardConfig struct {
 	Log              *zap.Logger
 }
 
-// NewGuards builds the login check (API keys through Keys, login tokens through v), rate limit and repeat-request checks.
+// NewGuards builds the login check (API keys through Keys, login tokens through v), the MCP channel check (service tokens through v), rate limit and repeat-request checks.
 func NewGuards(v *auth.Verifier, cfg GuardConfig) Guards {
 	limits := []middleware.RateLimitOption{middleware.WithRateLimitKey(RateLimitKey)}
 	if cfg.RateLimitStore != nil {
@@ -106,6 +107,7 @@ func NewGuards(v *auth.Verifier, cfg GuardConfig) Guards {
 	}
 	return Guards{
 		Auth:      cfg.Keys.Middleware(auth.RequireAnyJWT(v, cfg.Audience)),
+		Channel:   channelCheck(v, cfg.Audience),
 		RateLimit: middleware.RateLimit(cfg.RateLimitRPS, cfg.RateLimitBurst, limits...),
 		Idempotency: middleware.Idempotency(cfg.IdempotencyTTL,
 			middleware.WithIdempotencyStore(cfg.IdempotencyStore),
@@ -158,9 +160,9 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 	v.GET("/accounts/:account/orders", a.openOrders)
 	v.GET("/accounts/:account/orders/history", a.orderHistory)
 	v.GET("/accounts/:account/fills", a.fills)
-	v.POST("/quote", a.quote)
+	v.POST("/quote", g.Channel, a.quote)
 	w := v1.Group("/:venue", keyauth.RequireScope(apikey.ScopeTradingWrite), g.Idempotency)
-	w.POST("/orders", a.placeOrder)
+	w.POST("/orders", g.Channel, a.placeOrder)
 	w.DELETE("/orders", a.cancelOrder)
 	w.PATCH("/orders", a.modifyOrder)
 	w.DELETE("/accounts/:account/orders", a.cancelAll)
@@ -805,7 +807,7 @@ func (a *API) fills(c *gin.Context) {
 	})(c)
 }
 
-// quote checks an order and returns what it would cost without placing it.
+// quote checks an order, and for an API key its trading policy, and returns what it would cost without placing it.
 // @Summary Quote an order
 // @Description Prices an order without placing it.
 // @Description
@@ -826,6 +828,17 @@ func (a *API) fills(c *gin.Context) {
 // @Description - Unknown fields in the body answer `400` `bad_request`.
 // @Description - Takes no `Idempotency-Key`, because nothing is placed.
 // @Description - Needs `trading:read`.
+// @Description - An API key's quote passes the same trading policy as its order would, and answers the same `403` codes. Orders that only close a position pass.
+// @Description
+// @Description | `403` code | Meaning |
+// @Description | --- | --- |
+// @Description | `agent_access_denied` | The agent key is used on a channel its agent's access does not include. |
+// @Description | `agent_market_not_allowed` | The symbol is not in the agent's allowed markets. |
+// @Description | `product_not_allowed_for_tier` | The customer's verification tier may not trade this product. |
+// @Description | `region_blocked` | The customer's country is blocked. |
+// @Description | `venue_pinned` | The product is pinned to another venue. The message names it. |
+// @Description | `leverage_cap_exceeded` | The leverage is above the cap for the customer, the market's asset class or the venue. |
+// @Description | `agent_leverage_exceeded` | The leverage is above the agent's. |
 // @Tags orders
 // @Accept json
 // @Produce json
@@ -836,7 +849,7 @@ func (a *API) fills(c *gin.Context) {
 // @Success 200 {object} venue.Quote
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, or a trading policy or agent allowance refuses the order (agent_access_denied, agent_market_not_allowed, product_not_allowed_for_tier, region_blocked, venue_pinned, leverage_cap_exceeded, agent_leverage_exceeded)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 422 {object} httperror.Response "Venue rejected the order (rejected), the account holds too little (insufficient_funds), or the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing)"
 // @Failure 423 {object} httperror.Response "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent"
@@ -853,11 +866,14 @@ func (a *API) quote(c *gin.Context) {
 		if err != nil {
 			return venue.Quote{}, err
 		}
+		if err := a.checkPolicy(ctx, vc, c, req); err != nil {
+			return venue.Quote{}, err
+		}
 		return vc.Quote(ctx, req)
 	})(c)
 }
 
-// placeOrder checks and sends a new order, using the request key as the order ID when none is given and counting an agent key's order against its agent's daily limit first.
+// placeOrder checks and sends a new order, using the request key as the order ID when none is given; an API key's order passes its trading policy and its agent's limits first.
 // @Summary Place an order
 // @Description Sends an order to the venue.
 // @Description
@@ -884,6 +900,19 @@ func (a *API) quote(c *gin.Context) {
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
 // @Description - An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on `jupiter`, `world` or `jupiter_pm` counts its `size`. A `phoenix` or `hyperliquid` order counts its full position value, `size` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.
 // @Description - An order that would pass the limit answers `403` `agent_daily_limit_exceeded`, and the message says how much of the limit is left. A retry with the same `Idempotency-Key` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.
+// @Description - An API key's order passes a trading policy before it is priced, counted or sent. Orders that only close a position, `reduceOnly` or a sell of spot or prediction shares, pass every rule but the agent's channel.
+// @Description
+// @Description | `403` code | Meaning |
+// @Description | --- | --- |
+// @Description | `agent_access_denied` | The agent key is used on a channel its agent's access does not include. |
+// @Description | `agent_market_not_allowed` | The symbol is not in the agent's allowed markets. |
+// @Description | `product_not_allowed_for_tier` | The customer's verification tier may not trade this product. |
+// @Description | `region_blocked` | The customer's country is blocked. |
+// @Description | `venue_pinned` | The product is pinned to another venue. The message names it. |
+// @Description | `leverage_cap_exceeded` | The leverage is above the cap for the customer, the market's asset class or the venue. |
+// @Description | `agent_leverage_exceeded` | The leverage is above the agent's. |
+// @Description | `agent_order_limit_exceeded` | The order is priced above the agent's per-order limit. |
+// @Description | `agent_daily_limit_exceeded` | The order would pass the agent's daily limit. |
 // @Tags orders
 // @Accept json
 // @Produce json
@@ -896,7 +925,7 @@ func (a *API) quote(c *gin.Context) {
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key, and an agent key whose access has expired answers agent_expired"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, or agent_daily_limit_exceeded when the order would pass the agent's daily limit"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, or agent_daily_limit_exceeded when the order would pass the agent's daily limit, or a trading policy or agent allowance refuses the order (agent_access_denied, agent_market_not_allowed, product_not_allowed_for_tier, region_blocked, venue_pinned, leverage_cap_exceeded, agent_leverage_exceeded, agent_order_limit_exceeded)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
@@ -918,18 +947,39 @@ func (a *API) placeOrder(c *gin.Context) {
 	})(c)
 }
 
-// place sends a checked order to its venue the one way every order goes, venue-addressed or routed: the request key becomes the order ID when none is given and an agent key's order is counted against its agent's daily limit first.
+// place sends a checked order to its venue the one way every order goes, venue-addressed or routed: the request key becomes the order ID when none is given and the order must pass admitOrder first.
 func (a *API) place(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
 	if req.ClientID == "" {
 		req.ClientID = ClientIDFromKey(c.GetHeader(middleware.IdempotencyKeyHeader))
 	}
-	settle, err := a.reserveSpend(ctx, vc, c, req)
+	settle, err := a.admitOrder(ctx, vc, c, req)
 	if err != nil {
 		return venue.OrderResult{}, err
 	}
 	res, err := vc.PlaceOrder(ctx, req)
 	settle(err)
 	return res, err
+}
+
+// admitOrder runs everything a new order must pass before it is sent: the trading policy, pricing it once, the agent's per-order limit and counting it against the agent's daily limit. It returns what to do once the venue answers.
+func (a *API) admitOrder(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (func(error), error) {
+	amount, err := a.priceOrder(ctx, vc, c, req)
+	if err != nil {
+		return nil, err
+	}
+	return a.reserveSpend(ctx, vc, c, amount)
+}
+
+// priceOrder checks an order against the trading policy, prices it once in USD when something needs the figure and checks the agent's per-order limit; nothing is priced when the policy refuses.
+func (a *API) priceOrder(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (string, error) {
+	if err := a.checkPolicy(ctx, vc, c, req); err != nil {
+		return "", err
+	}
+	amount, err := a.orderCost(ctx, vc, c, req)
+	if err != nil {
+		return "", err
+	}
+	return amount, checkOrderLimit(c, amount)
 }
 
 // cancelOrder cancels one order for an account the caller may access.

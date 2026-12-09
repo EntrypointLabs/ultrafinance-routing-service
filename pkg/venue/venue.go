@@ -287,6 +287,11 @@ type PlaceOrderRequest struct {
 	ClientID     string      `json:"clientId,omitempty"`
 }
 
+// DefaultLeverager is a venue that applies a leverage of its own to an order that names none, and says which.
+type DefaultLeverager interface {
+	DefaultLeverage() string
+}
+
 // SwapSpend is the USD a spot or prediction swap spends: a buy's size is the USDC it pays, and a sell spends nothing.
 func SwapSpend(req PlaceOrderRequest) string {
 	if req.Side == Buy {

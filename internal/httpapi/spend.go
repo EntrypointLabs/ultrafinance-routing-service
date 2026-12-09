@@ -1,6 +1,6 @@
 // Holds the agent daily limit check on new orders. An agent key whose agent has a daily limit has each order priced in
-// USD by its venue and counted against the agent's UTC day before it is sent; an order that certainly failed is given
-// back, and one that went through or whose outcome is unknown stays counted. Other callers are never priced.
+// USD by its venue, once, and counted against the agent's UTC day before it is sent; an order that certainly failed is
+// given back, and one that went through or whose outcome is unknown stays counted. Callers nothing is counted for are never priced.
 
 package httpapi
 
@@ -28,8 +28,27 @@ const (
 	releaseTimeout              = 5 * time.Second
 )
 
-// reserveSpend counts an agent key's order against its agent's daily limit before it is placed and returns what to do once the venue answers; callers that are not agents with a limit pass without being priced, and an order over the limit is a transient refusal.
-func (a *API) reserveSpend(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (func(error), error) {
+// orderKey names an order across retries: its venue and its Idempotency-Key.
+func orderKey(vc venue.Client, c *gin.Context) string {
+	return string(vc.Name()) + " " + c.GetHeader(middleware.IdempotencyKeyHeader)
+}
+
+// orderCost prices an order once in USD when an agent's daily or per-order limit needs the figure; any other order is not priced and costs "".
+func (a *API) orderCost(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (string, error) {
+	caller, _ := keyauth.CallerFrom(c)
+	key := caller.Key
+	if key == nil {
+		return "", nil
+	}
+	limited := key.Kind == apikey.KindAgent && (key.AgentSpendLimitUSDDay != nil || key.AgentOrderLimitUSD != nil)
+	if !limited {
+		return "", nil
+	}
+	return vc.SpendUSD(ctx, req)
+}
+
+// reserveSpend counts an agent key's order, priced at amount, against its agent's daily limit before it is placed and returns what to do once the venue answers; callers that are not agents with a limit pass, and an order over the limit is a transient refusal.
+func (a *API) reserveSpend(ctx context.Context, vc venue.Client, c *gin.Context, amount string) (func(error), error) {
 	keep := func(error) {}
 	caller, _ := keyauth.CallerFrom(c)
 	if caller.Key == nil || caller.Key.Kind != apikey.KindAgent || caller.Key.AgentSpendLimitUSDDay == nil {
@@ -38,13 +57,9 @@ func (a *API) reserveSpend(ctx context.Context, vc venue.Client, c *gin.Context,
 	if a.cfg.Spending == nil {
 		return nil, httperror.New(http.StatusServiceUnavailable, CodeNotConfigured, "agent daily limits cannot be checked right now")
 	}
-	amount, err := vc.SpendUSD(ctx, req)
-	if err != nil {
-		return nil, err
-	}
 	order := spend.Order{
 		AgentID:   caller.Key.AgentID,
-		Key:       string(vc.Name()) + " " + c.GetHeader(middleware.IdempotencyKeyHeader),
+		Key:       orderKey(vc, c),
 		AmountUSD: amount,
 		LimitUSD:  *caller.Key.AgentSpendLimitUSDDay,
 	}

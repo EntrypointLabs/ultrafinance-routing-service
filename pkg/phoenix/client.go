@@ -65,6 +65,9 @@ func (c *Client) stale(what string) func(error) {
 // Name returns the venue name for Phoenix.
 func (c *Client) Name() venue.Name { return venue.Phoenix }
 
+// DefaultLeverage returns the leverage an order that names none is sent with, which is PHOENIX_MAX_LEVERAGE.
+func (c *Client) DefaultLeverage() string { return c.cfg.MaxLeverage }
+
 // This line makes the build fail if Client stops meeting the shared venue interface.
 var _ venue.Client = (*Client)(nil)
 

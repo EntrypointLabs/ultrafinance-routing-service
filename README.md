@@ -162,6 +162,26 @@ Every response carries an `X-Request-ID` header, echoing the request's own when 
 
 Jupiter, Jupiter prediction market (venue `jupiter_pm`), World and Phoenix transactions are signed through `POST {WALLET_URL}/internal/v1/apps/{app_id}/customers/{customer_id}/solana/sign`, which checks each order against the business's market rules. Besides the transaction, the body names the order: `market` is our market symbol, the same one used in `/v1/{venue}/markets/{symbol}` (Jupiter `NVDAx/USDC`, World and Jupiter prediction markets the outcome symbol such as `POLY-559661:YES`, Phoenix the perp symbol), so the vendoring catalog's `market.symbol` must hold exactly that text for the venue. A Jupiter, Jupiter prediction market or World buy sends `notional_usdc` as the USDC (or CASH) it spends, a sell `"0"`; a Phoenix order sends `leverage`, plus `reduce_only: true` when it only closes. Cancels and collateral moves send none of these.
 
+#### Trading policy and agent allowances
+
+A quote or a new order sent with an API key is checked before anything is priced, counted or sent. The customer's side comes with the wallet's account answer above (`tier`, `country` and `trading`, cached with it); the agent's side comes with the key check (`agent_order_limit_usd`, `agent_max_leverage`, `agent_allowed_markets`, `agent_access`). A wallet or vendoring answer without these fields means no policy. Login tokens are not checked.
+
+An order that only closes a position, `reduceOnly` or a sell of spot or prediction shares, skips every rule except the agent's channel, so a customer can always exit. The checks run in this order:
+
+| Status | Code | When |
+| --- | --- | --- |
+| `403` | `agent_access_denied` | an agent key limited to MCP used directly, or one limited to the API used through MCP |
+| `403` | `agent_market_not_allowed` | the symbol is not in the agent's allowed markets (compared without case) |
+| `403` | `product_not_allowed_for_tier` | the customer's tier may not trade perps, or spot |
+| `403` | `region_blocked` | the customer's country is blocked, for everything or for perps |
+| `403` | `venue_pinned` | perps, or spot, are pinned to another venue; the message names it |
+| `403` | `leverage_cap_exceeded` | a perp order's leverage is above the lowest of the customer's cap, the cap of the market's asset class and the venue's own maximum |
+| `403` | `agent_leverage_exceeded` | a perp order's leverage is above the agent's |
+| `403` | `agent_order_limit_exceeded` | orders only: the order is priced above the agent's per-order limit |
+| `403` | `agent_daily_limit_exceeded` | orders only: the order would take the agent's UTC day past its daily limit |
+
+A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit and the daily limit.
+
 ### Errors
 
 Errors are `{"error": {"code": "...", "message": "..."}, "requestId": "..."}`. The `401` and `403` returned by the token check itself are `{"error": "unauthorized"}` and `{"error": "forbidden"}`.

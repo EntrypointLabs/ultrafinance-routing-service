@@ -65,11 +65,11 @@ func New(db bun.IDB, keep time.Duration, log *zap.Logger) *Store {
 
 // Reserve counts an order against its agent's UTC day. It reports true when this call counted it, false when it spends nothing or a retry of the same order already counted it, and a *LimitError when the day has too little left.
 func (s *Store) Reserve(ctx context.Context, o Order) (bool, error) {
-	amount, err := cents(o.AmountUSD, true)
+	amount, err := Cents(o.AmountUSD, true)
 	if err != nil {
 		return false, err
 	}
-	limit, err := cents(o.LimitUSD, false)
+	limit, err := Cents(o.LimitUSD, false)
 	if err != nil {
 		return false, err
 	}
@@ -81,7 +81,7 @@ func (s *Store) Reserve(ctx context.Context, o Order) (bool, error) {
 	err = s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		res, err := tx.NewRaw(
 			"insert into agent_spend_order (agent_id, order_key, day, amount_usd) values (?, ?, ?::date, ?::numeric) on conflict do nothing",
-			o.AgentID, o.Key, day, money(amount)).Exec(ctx)
+			o.AgentID, o.Key, day, Money(amount)).Exec(ctx)
 		if err != nil {
 			return fmt.Errorf("spend: record order: %w", err)
 		}
@@ -95,7 +95,7 @@ func (s *Store) Reserve(ctx context.Context, o Order) (bool, error) {
 		}
 		res, err = tx.NewRaw(
 			"update agent_spend_day set spent_usd = spent_usd + ?::numeric, updated_at = now() where agent_id = ? and day = ?::date and spent_usd + ?::numeric <= ?::numeric",
-			money(amount), o.AgentID, day, money(amount), money(limit)).Exec(ctx)
+			Money(amount), o.AgentID, day, Money(amount), Money(limit)).Exec(ctx)
 		if err != nil {
 			return fmt.Errorf("spend: add to day: %w", err)
 		}
@@ -122,7 +122,7 @@ func (s *Store) refusal(ctx context.Context, tx bun.Tx, agentID, day string, amo
 	if left.Sign() < 0 {
 		left.SetInt64(0)
 	}
-	return &LimitError{AmountUSD: money(amount), LimitUSD: money(limit), RemainingUSD: money(left)}
+	return &LimitError{AmountUSD: Money(amount), LimitUSD: Money(limit), RemainingUSD: Money(left)}
 }
 
 // Release gives back what an order counted, for an order that certainly failed; an order that counted nothing is left alone.
@@ -176,8 +176,8 @@ func (s *Store) prune(ctx context.Context) error {
 	return nil
 }
 
-// cents reads a non-negative USD amount and rounds it to whole cents, up when up is set so an order never counts for less than it can spend, down otherwise.
-func cents(amount string, up bool) (*big.Rat, error) {
+// Cents reads a non-negative USD amount and rounds it to whole cents, up when up is set so an order never counts for less than it can spend, down otherwise.
+func Cents(amount string, up bool) (*big.Rat, error) {
 	r, ok := new(big.Rat).SetString(amount)
 	if !ok || r.Sign() < 0 {
 		return nil, fmt.Errorf("%w: %q", ErrBadAmount, amount)
@@ -190,7 +190,7 @@ func cents(amount string, up bool) (*big.Rat, error) {
 	return new(big.Rat).SetFrac(q, big.NewInt(centsDivisor)), nil
 }
 
-// money writes a USD amount with two decimals.
-func money(r *big.Rat) string {
+// Money writes a USD amount with two decimals.
+func Money(r *big.Rat) string {
 	return r.FloatString(2)
 }

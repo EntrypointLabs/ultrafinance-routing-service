@@ -2388,6 +2388,19 @@ paths:
         - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
         - An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on `jupiter`, `world` or `jupiter_pm` counts its `size`. A `phoenix` or `hyperliquid` order counts its full position value, `size` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.
         - An order that would pass the limit answers `403` `agent_daily_limit_exceeded`, and the message says how much of the limit is left. A retry with the same `Idempotency-Key` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.
+        - An API key's order passes a trading policy before it is priced, counted or sent. Orders that only close a position, `reduceOnly` or a sell of spot or prediction shares, pass every rule but the agent's channel.
+
+        | `403` code | Meaning |
+        | --- | --- |
+        | `agent_access_denied` | The agent key is used on a channel its agent's access does not include. |
+        | `agent_market_not_allowed` | The symbol is not in the agent's allowed markets. |
+        | `product_not_allowed_for_tier` | The customer's verification tier may not trade this product. |
+        | `region_blocked` | The customer's country is blocked. |
+        | `venue_pinned` | The product is pinned to another venue. The message names it. |
+        | `leverage_cap_exceeded` | The leverage is above the cap for the customer, the market's asset class or the venue. |
+        | `agent_leverage_exceeded` | The leverage is above the agent's. |
+        | `agent_order_limit_exceeded` | The order is priced above the agent's per-order limit. |
+        | `agent_daily_limit_exceeded` | The order would pass the agent's daily limit. |
       parameters:
       - description: Venue name
         enum:
@@ -2440,7 +2453,10 @@ paths:
           description: Caller may not act on this account, the API key lacks trading:write
             (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
             or origin_not_allowed for a key used from elsewhere, or agent_daily_limit_exceeded
-            when the order would pass the agent's daily limit
+            when the order would pass the agent's daily limit, or a trading policy
+            or agent allowance refuses the order (agent_access_denied, agent_market_not_allowed,
+            product_not_allowed_for_tier, region_blocked, venue_pinned, leverage_cap_exceeded,
+            agent_leverage_exceeded, agent_order_limit_exceeded)
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
@@ -2521,6 +2537,17 @@ paths:
         - Unknown fields in the body answer `400` `bad_request`.
         - Takes no `Idempotency-Key`, because nothing is placed.
         - Needs `trading:read`.
+        - An API key's quote passes the same trading policy as its order would, and answers the same `403` codes. Orders that only close a position pass.
+
+        | `403` code | Meaning |
+        | --- | --- |
+        | `agent_access_denied` | The agent key is used on a channel its agent's access does not include. |
+        | `agent_market_not_allowed` | The symbol is not in the agent's allowed markets. |
+        | `product_not_allowed_for_tier` | The customer's verification tier may not trade this product. |
+        | `region_blocked` | The customer's country is blocked. |
+        | `venue_pinned` | The product is pinned to another venue. The message names it. |
+        | `leverage_cap_exceeded` | The leverage is above the cap for the customer, the market's asset class or the venue. |
+        | `agent_leverage_exceeded` | The leverage is above the agent's. |
       parameters:
       - description: Venue name
         enum:
@@ -2561,7 +2588,9 @@ paths:
         "403":
           description: Caller may not act on this account, or the API key lacks trading:read
             (insufficient_scope); also ip_not_allowed or origin_not_allowed for a
-            key used from elsewhere
+            key used from elsewhere, or a trading policy or agent allowance refuses
+            the order (agent_access_denied, agent_market_not_allowed, product_not_allowed_for_tier,
+            region_blocked, venue_pinned, leverage_cap_exceeded, agent_leverage_exceeded)
           schema:
             $ref: '#/definitions/httperror.Response'
         "404":
