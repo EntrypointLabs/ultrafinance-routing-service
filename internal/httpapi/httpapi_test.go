@@ -147,6 +147,7 @@ type serverOpts struct {
 	log     *zap.Logger
 	rps     float64
 	burst   int
+	wrap    func(*fakeClient) venue.Client
 }
 
 // testServer is a running test API server with its login fixture and default token.
@@ -192,7 +193,11 @@ func newServerWith(t *testing.T, fc *fakeClient, o serverOpts) *testServer {
 	o.cfg.RouteTimeout = cmp.Or(o.cfg.RouteTimeout, 5*time.Second)
 	o.cfg.MaxBookAge = cmp.Or(o.cfg.MaxBookAge, 15*time.Second)
 	if o.clients == nil {
-		o.clients = map[venue.Name]venue.Client{fc.name: fc}
+		var vc venue.Client = fc
+		if o.wrap != nil {
+			vc = o.wrap(fc)
+		}
+		o.clients = map[venue.Name]venue.Client{fc.name: vc}
 	}
 	httpapi.New(o.clients, o.log, o.cfg).Register(engine, guards)
 	srv := httptest.NewServer(engine)
@@ -2026,4 +2031,89 @@ func TestRouteSpotBuy(t *testing.T) {
 		assert.Contains(t, body, `"code":"insufficient_balance"`)
 		assert.Contains(t, body, `"venue":"jupiter","symbol":"SOL/USDC","options"`)
 	})
+}
+
+// changingClient is a fake venue that also changes orders in place, pays out claims and reports its capabilities.
+type changingClient struct {
+	*fakeClient
+	modified atomic.Int32
+	claimed  atomic.Int32
+	lastMod  venue.ModifyOrderRequest
+}
+
+// ModifyOrder counts the change and answers as if the order was replaced.
+func (f *changingClient) ModifyOrder(_ context.Context, r venue.ModifyOrderRequest) (venue.OrderResult, error) {
+	f.modified.Add(1)
+	f.lastMod = r
+	return venue.OrderResult{Venue: f.name, Symbol: r.Symbol, OrderID: r.OrderID, Status: venue.StatusOpen}, nil
+}
+
+// Claim counts the claim and answers as if the payout was sent.
+func (f *changingClient) Claim(_ context.Context, r venue.ClaimRequest) (venue.OrderResult, error) {
+	f.claimed.Add(1)
+	return venue.OrderResult{Venue: f.name, Symbol: r.Symbol, Status: venue.StatusFilled}, nil
+}
+
+// Capabilities says the fake takes limit and stop orders and can change them.
+func (f *changingClient) Capabilities() venue.Capabilities {
+	return venue.Capabilities{OrderTypes: []venue.OrderType{venue.LimitOrder, venue.StopOrder}, ModifyOrder: true, Claim: true}
+}
+
+// TestChangeRoutes checks modify and claim validate, authorize, replay and answer 501 on a venue without them, and venues lists capabilities.
+func TestChangeRoutes(t *testing.T) {
+	cc := &changingClient{fakeClient: &fakeClient{name: venue.Hyperliquid}}
+	srv := newServerWith(t, cc.fakeClient, serverOpts{wrap: func(*fakeClient) venue.Client { return cc }})
+	plain := newServer(t, &fakeClient{name: venue.Phoenix})
+
+	resp, body := do(t, srv, http.MethodGet, "/v1/venues", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.JSONEq(t, `{"venues":["hyperliquid"],"capabilities":{"hyperliquid":{"orderTypes":["limit","stop"],"timeInForce":null,"leverage":false,"takeProfitStopLoss":false,"reduceOnly":false,"modifyOrder":true,"cancelOrder":false,"cancelAll":false,"openOrders":false,"orderHistory":false,"fills":false,"collateral":false,"claim":true}}}`, body)
+	resp, body = do(t, plain, http.MethodGet, "/v1/venues", "", "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.JSONEq(t, `{"venues":["phoenix"],"capabilities":{}}`, body)
+
+	mod := `{"account":"acct1","symbol":"BTC","orderId":"7","price":"101"}`
+	for _, bad := range []string{`{"account":"acct1","symbol":"BTC","orderId":"7"}`, `{"account":"acct1","symbol":"BTC","price":"1"}`, `{"account":"acct1","symbol":"BTC","orderId":"7","size":"-1"}`} {
+		resp, _ = do(t, srv, http.MethodPatch, "/v1/hyperliquid/orders", "k-"+bad, bad)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode, bad)
+	}
+	resp, first := do(t, srv, http.MethodPatch, "/v1/hyperliquid/orders", "k-mod", mod)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, again := do(t, srv, http.MethodPatch, "/v1/hyperliquid/orders", "k-mod", mod)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, first, again)
+	assert.Equal(t, int32(1), cc.modified.Load())
+	assert.Equal(t, "101", cc.lastMod.Price)
+	resp, _ = do(t, srv, http.MethodPatch, "/v1/hyperliquid/orders", "k-other", strings.Replace(mod, "acct1", "someone-else", 1))
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp, _ = do(t, plain, http.MethodPatch, "/v1/phoenix/orders", "k-mod", mod)
+	assert.Equal(t, http.StatusNotImplemented, resp.StatusCode)
+
+	resp, _ = do(t, srv, http.MethodPost, "/v1/hyperliquid/accounts/acct1/claim", "k-claim-bad", `{}`)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, _ = do(t, srv, http.MethodPost, "/v1/hyperliquid/accounts/acct1/claim", "k-claim", `{"symbol":"M1:YES"}`)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = do(t, srv, http.MethodPost, "/v1/hyperliquid/accounts/acct1/claim", "k-claim", `{"symbol":"M1:YES"}`)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, int32(1), cc.claimed.Load())
+	resp, _ = do(t, srv, http.MethodPost, "/v1/hyperliquid/accounts/someone-else/claim", "k-claim-other", `{"symbol":"M1:YES"}`)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp, _ = do(t, plain, http.MethodPost, "/v1/phoenix/accounts/acct1/claim", "k-claim", `{"symbol":"M1:YES"}`)
+	assert.Equal(t, http.StatusNotImplemented, resp.StatusCode)
+}
+
+// TestStopOrderValidation checks a stop order needs a trigger price and only stop orders may carry one.
+func TestStopOrderValidation(t *testing.T) {
+	srv := newServer(t, &fakeClient{name: venue.Hyperliquid})
+	for body, want := range map[string]int{
+		`{"account":"acct1","symbol":"BTC","side":"sell","type":"stop","size":"1","triggerPrice":"90"}`:               http.StatusOK,
+		`{"account":"acct1","symbol":"BTC","side":"sell","type":"stop","size":"1","triggerPrice":"90","price":"89"}`:  http.StatusOK,
+		`{"account":"acct1","symbol":"BTC","side":"sell","type":"stop","size":"1"}`:                                   http.StatusBadRequest,
+		`{"account":"acct1","symbol":"BTC","side":"sell","type":"stop","size":"1","triggerPrice":"0"}`:                http.StatusBadRequest,
+		`{"account":"acct1","symbol":"BTC","side":"sell","type":"limit","size":"1","price":"90","triggerPrice":"90"}`: http.StatusBadRequest,
+		`{"account":"acct1","symbol":"BTC","side":"sell","type":"trailing","size":"1"}`:                               http.StatusBadRequest,
+	} {
+		resp, _ := do(t, srv, http.MethodPost, "/v1/hyperliquid/quote", "", body)
+		assert.Equal(t, want, resp.StatusCode, body)
+	}
 }

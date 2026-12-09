@@ -33,8 +33,9 @@ type upstreamAPI struct {
 	key  string
 }
 
-// Client talks to the World prediction market, its Lander transaction sender and the Solana network.
+// Client talks to the World prediction market, its Lander transaction sender and the Solana network, and reads fills the platform booked.
 type Client struct {
+	venue.Recorded
 	cfg      Config
 	markets  upstreamAPI
 	orders   upstreamAPI
@@ -48,7 +49,7 @@ type Client struct {
 
 // New creates a World client with its market, order and Lander backends and an optional Solana client.
 func New(cfg Config, h venue.HTTP, sol *solana.Client, log *zap.Logger) (*Client, error) {
-	c := &Client{cfg: cfg, maxAge: h.MaxPriceAge(), log: log.With(zap.String("venue", string(venue.World)))}
+	c := &Client{Recorded: venue.Recorded{Venue: venue.World}, cfg: cfg, maxAge: h.MaxPriceAge(), log: log.With(zap.String("venue", string(venue.World)))}
 	c.cat = venue.NewCache(cfg.CatalogTTL, c.loadCatalog, func(err error) {
 		c.log.Warn("world catalog refresh failed, serving stale", zap.Error(err))
 	})
@@ -90,3 +91,6 @@ func (c *Client) Name() venue.Name { return venue.World }
 
 // This line stops the build if Client no longer matches the venue client interface.
 var _ venue.Client = (*Client)(nil)
+
+// Capabilities says World takes market orders only and serves the fills the platform booked.
+func (c *Client) Capabilities() venue.Capabilities { return venue.SwapCapabilities() }

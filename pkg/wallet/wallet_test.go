@@ -174,6 +174,7 @@ func setup(t *testing.T) (*Client, *fakeWallet, signer.HyperliquidRequest) {
 	})
 	internal.POST("/apps/7/customers/0196c0de-0000-7000-8000-000000000001/hyperliquid/sign", f.sign)
 	engine.GET("/internal/v1/apps/:app_id/accounts/:address", auth.RequireServiceJWT(auth.NewVerifier(fetcher), "ultrafinance-wallet-service", ScopeRead), f.ownership)
+	engine.GET("/internal/v1/venue-fills", auth.RequireServiceJWT(auth.NewVerifier(fetcher), "ultrafinance-wallet-service", ScopeRead), f.fills)
 	solanaGroup := engine.Group("/internal/v1", auth.RequireServiceJWT(auth.NewVerifier(fetcher), "ultrafinance-wallet-service", ScopeSolanaSign))
 	solanaGroup.GET("/solana/accounts/:address", f.solanaLookup)
 	solanaGroup.POST("/apps/7/customers/0196c0de-0000-7000-8000-000000000001/solana/sign", f.signSolana)
@@ -634,4 +635,24 @@ func mustSigner(t *testing.T) *auth.Signer {
 func jsonInt(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// fills answers the venue-fills route with one booked swap for the asked venue, account and limit, or 400 for an unknown venue.
+func (f *fakeWallet) fills(c *gin.Context) {
+	if c.Query("venue") == "bad" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"code": "bad_request", "message": "unknown venue"}})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"fills": []gin.H{{"venue": c.Query("venue"), "symbol": "SOL/USDC", "side": "buy", "size": "0.250000", "price": "180.5", "fee": "0.05",
+		"order_id": "sig1", "trade_id": c.Query("account") + ":" + c.Query("limit"), "filled_at": "2026-12-09T10:00:00Z"}}})
+}
+
+// TestRecordedFills checks booked fills are read from the wallet service in the shared fill shape, and its refusals come back as errors.
+func TestRecordedFills(t *testing.T) {
+	client, _, _ := setup(t)
+	fills, err := client.RecordedFills(context.Background(), venue.Jupiter, "Acct1", 25)
+	require.NoError(t, err)
+	require.Equal(t, []venue.Fill{{Venue: venue.Jupiter, Symbol: "SOL/USDC", OrderID: "sig1", TradeID: "Acct1:25", Side: venue.Buy, Price: "180.5", Size: "0.250000", Fee: "0.05", Time: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}}, fills)
+	_, err = client.RecordedFills(context.Background(), "bad", "Acct1", 25)
+	require.Error(t, err)
 }

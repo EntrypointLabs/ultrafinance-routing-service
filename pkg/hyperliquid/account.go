@@ -2,9 +2,12 @@ package hyperliquid
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 )
@@ -15,22 +18,25 @@ type clearinghouseState struct {
 		AccountValue    string `json:"accountValue"`
 		TotalMarginUsed string `json:"totalMarginUsed"`
 	} `json:"marginSummary"`
-	Withdrawable   string `json:"withdrawable"`
-	AssetPositions []struct {
-		Position struct {
-			Coin          string  `json:"coin"`
-			Szi           string  `json:"szi"`
-			EntryPx       *string `json:"entryPx"`
-			PositionValue string  `json:"positionValue"`
-			UnrealizedPnl string  `json:"unrealizedPnl"`
-			LiquidationPx *string `json:"liquidationPx"`
-			MarginUsed    string  `json:"marginUsed"`
-			Leverage      struct {
-				Value int `json:"value"`
-			} `json:"leverage"`
-		} `json:"position"`
-	} `json:"assetPositions"`
-	Time int64 `json:"time"`
+	Withdrawable   string          `json:"withdrawable"`
+	AssetPositions []assetPosition `json:"assetPositions"`
+	Time           int64           `json:"time"`
+}
+
+// assetPosition is one open futures position in Hyperliquid's account reply.
+type assetPosition struct {
+	Position struct {
+		Coin          string  `json:"coin"`
+		Szi           string  `json:"szi"`
+		EntryPx       *string `json:"entryPx"`
+		PositionValue string  `json:"positionValue"`
+		UnrealizedPnl string  `json:"unrealizedPnl"`
+		LiquidationPx *string `json:"liquidationPx"`
+		MarginUsed    string  `json:"marginUsed"`
+		Leverage      struct {
+			Value int `json:"value"`
+		} `json:"leverage"`
+	} `json:"position"`
 }
 
 // spotClearinghouseState is Hyperliquid's reply listing an account's spot balances.
@@ -55,6 +61,8 @@ type wireOrder struct {
 	ReduceOnly bool   `json:"reduceOnly"`
 	OrderType  string `json:"orderType"`
 	Tif        string `json:"tif"`
+	IsTrigger  bool   `json:"isTrigger"`
+	TriggerPx  string `json:"triggerPx"`
 }
 
 // deref returns the text a pointer points to, or an empty string when there is none.
@@ -88,7 +96,7 @@ func tifFromWire(s string) venue.TimeInForce {
 	return ""
 }
 
-// toOrder turns a Hyperliquid order into our shared order shape, working out its type and how much has filled.
+// toOrder turns a Hyperliquid order into our shared order shape, working out its type, its trigger price and how much has filled.
 func toOrder(u *universe, w wireOrder, status string) venue.Order {
 	o := venue.Order{
 		Venue:      venue.Hyperliquid,
@@ -110,6 +118,12 @@ func toOrder(u *universe, w wireOrder, status string) venue.Order {
 	if strings.Contains(strings.ToLower(w.OrderType), "market") || w.Tif == "FrontendMarket" {
 		o.Type = venue.MarketOrder
 	}
+	if w.IsTrigger {
+		o.TriggerPrice = w.TriggerPx
+	}
+	if strings.HasPrefix(w.OrderType, "Stop") {
+		o.Type = venue.StopOrder
+	}
 	o.Filled = subDecimal(o.Size, w.Sz)
 	return o
 }
@@ -120,14 +134,22 @@ func (c *Client) AccountState(ctx context.Context, account string) (venue.Accoun
 	if err != nil {
 		return venue.AccountState{}, err
 	}
-	var perp clearinghouseState
-	if err := c.info(ctx, map[string]any{"type": "clearinghouseState", "user": account}, &perp); err != nil {
-		return venue.AccountState{}, err
-	}
+	dexes := append([]string{""}, u.dexes...)
+	perps := make([]clearinghouseState, len(dexes))
 	var spot spotClearinghouseState
-	if err := c.info(ctx, map[string]any{"type": "spotClearinghouseState", "user": account}, &spot); err != nil {
+	g, gctx := errgroup.WithContext(ctx)
+	for i, dex := range dexes {
+		g.Go(func() error {
+			return c.info(gctx, map[string]any{"type": "clearinghouseState", "user": account, "dex": dex}, &perps[i])
+		})
+	}
+	g.Go(func() error {
+		return c.info(gctx, map[string]any{"type": "spotClearinghouseState", "user": account}, &spot)
+	})
+	if err := g.Wait(); err != nil {
 		return venue.AccountState{}, err
 	}
+	perp := perps[0]
 	st := venue.AccountState{
 		Venue:        venue.Hyperliquid,
 		Account:      account,
@@ -144,7 +166,11 @@ func (c *Client) AccountState(ctx context.Context, account string) (venue.Accoun
 	for _, b := range spot.Balances {
 		st.Balances = append(st.Balances, venue.Balance{Asset: b.Coin, Total: b.Total, Available: subDecimal(b.Total, b.Hold)})
 	}
-	for _, ap := range perp.AssetPositions {
+	var positions []assetPosition
+	for _, p := range perps {
+		positions = append(positions, p.AssetPositions...)
+	}
+	for _, ap := range positions {
 		p := ap.Position
 		side, size := venue.Buy, p.Szi
 		if strings.HasPrefix(p.Szi, "-") {
@@ -173,13 +199,20 @@ func (c *Client) AccountState(ctx context.Context, account string) (venue.Accoun
 	return st, nil
 }
 
-// frontendOpenOrders fetches an account's open orders from Hyperliquid in its own format.
-func (c *Client) frontendOpenOrders(ctx context.Context, account string) ([]wireOrder, error) {
-	var raw []wireOrder
-	if err := c.info(ctx, map[string]any{"type": "frontendOpenOrders", "user": account}, &raw); err != nil {
+// frontendOpenOrders fetches an account's open orders on the first perp dex, spot and every builder dex from Hyperliquid in its own format.
+func (c *Client) frontendOpenOrders(ctx context.Context, account string, u *universe) ([]wireOrder, error) {
+	dexes := append([]string{""}, u.dexes...)
+	lists := make([][]wireOrder, len(dexes))
+	g, gctx := errgroup.WithContext(ctx)
+	for i, dex := range dexes {
+		g.Go(func() error {
+			return c.info(gctx, map[string]any{"type": "frontendOpenOrders", "user": account, "dex": dex}, &lists[i])
+		})
+	}
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	return raw, nil
+	return slices.Concat(lists...), nil
 }
 
 // OpenOrders lists an account's open orders on Hyperliquid in our shared shape.
@@ -188,7 +221,7 @@ func (c *Client) OpenOrders(ctx context.Context, account string) ([]venue.Order,
 	if err != nil {
 		return nil, err
 	}
-	raw, err := c.frontendOpenOrders(ctx, account)
+	raw, err := c.frontendOpenOrders(ctx, account, u)
 	if err != nil {
 		return nil, err
 	}

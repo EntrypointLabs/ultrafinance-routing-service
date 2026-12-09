@@ -55,12 +55,15 @@ type createdOrder struct {
 	EstimatedTotalFeeUsd venue.Num `json:"estimatedTotalFeeUsd"`
 }
 
+// txMeta is the last block height at which a transaction Jupiter built may still land.
+type txMeta struct {
+	LastValidBlockHeight uint64 `json:"lastValidBlockHeight"`
+}
+
 // createOrderResponse is the reply of POST /orders: the transaction to sign, its last valid block height, who must sign it and the order it opens.
 type createOrderResponse struct {
-	Transaction string `json:"transaction"`
-	TxMeta      *struct {
-		LastValidBlockHeight uint64 `json:"lastValidBlockHeight"`
-	} `json:"txMeta"`
+	Transaction     string       `json:"transaction"`
+	TxMeta          *txMeta      `json:"txMeta"`
 	RequiredSigners []string     `json:"requiredSigners"`
 	ExecutionModel  string       `json:"executionModel"`
 	Order           createdOrder `json:"order"`

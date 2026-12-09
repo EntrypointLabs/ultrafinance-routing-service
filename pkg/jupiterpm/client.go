@@ -20,8 +20,9 @@ type solanaAPI interface {
 	TokenBalances(ctx context.Context, owner string, programID string) ([]solana.TokenBalance, error)
 }
 
-// Client talks to Jupiter's Prediction Market API and the Solana network.
+// Client talks to Jupiter's Prediction Market API and the Solana network, and reads fills the platform booked.
 type Client struct {
+	venue.Recorded
 	cfg Config
 	api venue.Endpoint
 	sol solanaAPI
@@ -31,7 +32,7 @@ type Client struct {
 
 // New creates a Jupiter prediction market client with an optional Solana client.
 func New(cfg Config, h venue.HTTP, sol *solana.Client, log *zap.Logger) (*Client, error) {
-	c := &Client{cfg: cfg, log: log.With(zap.String("venue", string(venue.JupiterPM)))}
+	c := &Client{Recorded: venue.Recorded{Venue: venue.JupiterPM}, cfg: cfg, log: log.With(zap.String("venue", string(venue.JupiterPM)))}
 	c.cat = venue.NewCache(cfg.CatalogTTL, c.loadCatalog, func(err error) {
 		c.log.Warn("jupiter pm catalog refresh failed, serving stale", zap.Error(err))
 	})
@@ -78,3 +79,10 @@ func price(raw venue.Num) string {
 
 // This line stops the build if Client no longer matches the venue client interface.
 var _ venue.Client = (*Client)(nil)
+
+// Capabilities says Jupiter prediction markets take market orders, list pending orders, pay out resolved positions and serve the fills the platform booked; Jupiter offers no cancel.
+func (c *Client) Capabilities() venue.Capabilities {
+	caps := venue.SwapCapabilities()
+	caps.OpenOrders, caps.Claim = true, true
+	return caps
+}

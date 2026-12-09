@@ -1,5 +1,11 @@
 basePath: /
 definitions:
+  httpapi.ClaimRequest:
+    properties:
+      symbol:
+        example: POLY-123:YES
+        type: string
+    type: object
   httpapi.CollateralRequest:
     properties:
       amount:
@@ -63,6 +69,17 @@ definitions:
       slippage:
         example: "0.01"
         type: string
+    type: object
+  httpapi.VenuesResponse:
+    properties:
+      capabilities:
+        additionalProperties:
+          $ref: '#/definitions/venue.Capabilities'
+        type: object
+      venues:
+        items:
+          type: string
+        type: array
     type: object
   httperror.Body:
     properties:
@@ -284,6 +301,39 @@ definitions:
       volume:
         type: string
     type: object
+  venue.Capabilities:
+    properties:
+      cancelAll:
+        type: boolean
+      cancelOrder:
+        type: boolean
+      claim:
+        type: boolean
+      collateral:
+        type: boolean
+      fills:
+        type: boolean
+      leverage:
+        type: boolean
+      modifyOrder:
+        type: boolean
+      openOrders:
+        type: boolean
+      orderHistory:
+        type: boolean
+      orderTypes:
+        items:
+          $ref: '#/definitions/venue.OrderType'
+        type: array
+      reduceOnly:
+        type: boolean
+      takeProfitStopLoss:
+        type: boolean
+      timeInForce:
+        items:
+          $ref: '#/definitions/venue.TimeInForce'
+        type: array
+    type: object
   venue.Fill:
     properties:
       fee:
@@ -374,6 +424,23 @@ definitions:
     - Perp
     - Spot
     - Prediction
+  venue.ModifyOrderRequest:
+    properties:
+      account:
+        type: string
+      clientId:
+        type: string
+      orderId:
+        type: string
+      price:
+        type: string
+      size:
+        type: string
+      symbol:
+        type: string
+      triggerPrice:
+        type: string
+    type: object
   venue.Name:
     enum:
     - world
@@ -411,6 +478,8 @@ definitions:
       tif:
         $ref: '#/definitions/venue.TimeInForce'
       time:
+        type: string
+      triggerPrice:
         type: string
       type:
         $ref: '#/definitions/venue.OrderType'
@@ -459,10 +528,12 @@ definitions:
     enum:
     - limit
     - market
+    - stop
     type: string
     x-enum-varnames:
     - LimitOrder
     - MarketOrder
+    - StopOrder
   venue.PlaceOrderRequest:
     properties:
       account:
@@ -489,11 +560,15 @@ definitions:
         type: string
       tif:
         $ref: '#/definitions/venue.TimeInForce'
+      triggerPrice:
+        type: string
       type:
         $ref: '#/definitions/venue.OrderType'
     type: object
   venue.Position:
     properties:
+      claimable:
+        type: boolean
       entryPrice:
         type: string
       leverage:
@@ -720,6 +795,128 @@ paths:
       - BearerAuth: []
       - ApiKeyAuth: []
       summary: Get an account
+      tags:
+      - accounts
+  /v1/{venue}/accounts/{account}/claim:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Pays out a winning prediction position once its market has resolved.
+
+        - `symbol` is the outcome you hold, such as `POLY-123:YES`. Each winning contract pays 1 USDC.
+        - Only `jupiter_pm` supports this. Other venues answer `501` `unsupported`; World pays out on its own.
+        - A position that is not ready to claim, or was already claimed, answers `422` `rejected`. One you do not hold answers `404`.
+        - `orderId` in the reply is the position account, and `filled` the contracts paid out.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
+      parameters:
+      - description: Venue name
+        enum:
+        - jupiter_pm
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Account (wallet address) the caller is allowed to act on
+        in: path
+        name: account
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: Outcome to claim
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.ClaimRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderResult'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "409":
+          description: A request with the same Idempotency-Key is still running
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "413":
+          description: Request body too large
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: Venue rejected the order (rejected), the account holds too
+            little (insufficient_funds), the order is outside the business's trading
+            rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band,
+            leverage_above_cap, builder_missing), or Idempotency-Key reused with a
+            different request
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "423":
+          description: Trading is paused for the business (signing_paused), the customer
+            is not active (customer_inactive) or the wallet is on hold (signing_refused);
+            nothing was sent
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured, or idempotency store full,
+            or the API key or account check is unavailable (auth_unavailable)
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      summary: Claim a payout
       tags:
       - accounts
   /v1/{venue}/accounts/{account}/deposit:
@@ -2028,6 +2225,128 @@ paths:
       summary: Cancel an order
       tags:
       - orders
+    patch:
+      consumes:
+      - application/json
+      description: |-
+        Changes an open order in place, keeping its side and market.
+
+        | Field | Rule |
+        | --- | --- |
+        | `account` | Required. A wallet of one of your customers. |
+        | `symbol` | Required. The order's market. |
+        | `orderId` or `clientId` | Required. Send either one. |
+        | `price`, `size`, `triggerPrice` | Send at least one, as a positive decimal string. A field you leave out keeps the order's value. |
+
+        - Only Hyperliquid supports this. Other venues answer `501` `unsupported`; cancel and place a new order there.
+        - `triggerPrice` applies to stop, take profit and stop loss orders only.
+        - When the business charges a builder fee, the new size may not be larger than the open size.
+        - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
+        - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
+      parameters:
+      - description: Venue name
+        enum:
+        - hyperliquid
+        in: path
+        name: venue
+        required: true
+        type: string
+      - description: Replay key, at most 255 bytes, scoped per caller, method and
+          path
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: Order to change and its new values
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/venue.ModifyOrderRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/venue.OrderResult'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); reconcile
+            before retrying
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "400":
+          description: Invalid input
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on this account, the API key lacks trading:write
+            (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed
+            or origin_not_allowed for a key used from elsewhere
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "404":
+          description: Venue, market or order not found
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "409":
+          description: A request with the same Idempotency-Key is still running
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "413":
+          description: Request body too large
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: Venue rejected the order (rejected), the account holds too
+            little (insufficient_funds), the order is outside the business's trading
+            rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band,
+            leverage_above_cap, builder_missing), or Idempotency-Key reused with a
+            different request
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "423":
+          description: Trading is paused for the business (signing_paused), the customer
+            is not active (customer_inactive) or the wallet is on hold (signing_refused);
+            nothing was sent
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "500":
+          description: Internal error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "501":
+          description: Operation unsupported by the venue
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Upstream failure; nothing was submitted
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Venue or signer not configured, or idempotency store full,
+            or the API key or account check is unavailable (auth_unavailable)
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      summary: Modify an order
+      tags:
+      - orders
     post:
       consumes:
       - application/json
@@ -2039,11 +2358,12 @@ paths:
         | `account` | Required. A wallet of one of your customers. |
         | `symbol` | Required. The market symbol. |
         | `side` | Required. `buy` or `sell`. |
-        | `type` | Required. `limit` or `market`. |
+        | `type` | Required. `limit`, `market` or `stop`. `GET /v1/venues` lists the types each venue takes. |
         | `size` | Required. A positive decimal string. |
-        | `price` | Required for `limit` orders. Optional for `market` orders. |
+        | `price` | Required for `limit` orders. Optional for `market` orders. On a `stop` order, the limit price once triggered; leave it out to trade at the market. |
+        | `triggerPrice` | Required for `stop` orders, and only allowed on them. The price that sets the order off. |
         | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
-        | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+        | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
         | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
 
         - Decimal strings have up to 20 whole digits and 18 decimal places.
@@ -2176,11 +2496,12 @@ paths:
         | `account` | Required. A wallet of one of your customers. |
         | `symbol` | Required. The market symbol. |
         | `side` | Required. `buy` or `sell`. |
-        | `type` | Required. `limit` or `market`. |
+        | `type` | Required. `limit`, `market` or `stop`. `GET /v1/venues` lists the types each venue takes. |
         | `size` | Required. A positive decimal string. |
-        | `price` | Required for `limit` orders. Optional for `market` orders. |
+        | `price` | Required for `limit` orders. Optional for `market` orders. On a `stop` order, the limit price once triggered; leave it out to trade at the market. |
+        | `triggerPrice` | Required for `stop` orders, and only allowed on them. The price that sets the order off. |
         | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
-        | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+        | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
         | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
 
         - Decimal strings have up to 20 whole digits and 18 decimal places.
@@ -2497,22 +2818,19 @@ paths:
   /v1/venues:
     get:
       description: |-
-        Lists the trading venues the API serves.
+        Lists the trading venues the API serves and what each one supports.
 
         - Names come back in alphabetical order.
         - Use a name as the `{venue}` path segment of other routes.
+        - `capabilities` maps each venue to the order types, time in force values and actions it takes. Offer only those: anything else answers `501` `unsupported` or `400`.
         - Needs `markets:read`.
       produces:
       - application/json
       responses:
         "200":
-          description: '{\"venues\": [...]}'
+          description: OK
           schema:
-            additionalProperties:
-              items:
-                type: string
-              type: array
-            type: object
+            $ref: '#/definitions/httpapi.VenuesResponse'
         "401":
           description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
             expired or revoked API key answers code invalid_api_key'

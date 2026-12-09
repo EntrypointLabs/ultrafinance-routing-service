@@ -162,10 +162,12 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 	w := v1.Group("/:venue", keyauth.RequireScope(apikey.ScopeTradingWrite), g.Idempotency)
 	w.POST("/orders", a.placeOrder)
 	w.DELETE("/orders", a.cancelOrder)
+	w.PATCH("/orders", a.modifyOrder)
 	w.DELETE("/accounts/:account/orders", a.cancelAll)
 	w.POST("/accounts/:account/register", a.registerAccount)
 	w.POST("/accounts/:account/deposit", a.deposit)
 	w.POST("/accounts/:account/withdraw", a.withdraw)
+	w.POST("/accounts/:account/claim", a.claim)
 	a.registerRoutes(v1, g)
 }
 
@@ -320,18 +322,19 @@ func (a *API) client(c *gin.Context) (venue.Client, error) {
 	return vc, nil
 }
 
-// venues lists the names of all venues the service can talk to, in alphabetical order.
+// venues lists the names of all venues the service can talk to, in alphabetical order, with what each one supports.
 // @Summary List venues
-// @Description Lists the trading venues the API serves.
+// @Description Lists the trading venues the API serves and what each one supports.
 // @Description
 // @Description - Names come back in alphabetical order.
 // @Description - Use a name as the `{venue}` path segment of other routes.
+// @Description - `capabilities` maps each venue to the order types, time in force values and actions it takes. Offer only those: anything else answers `501` `unsupported` or `400`.
 // @Description - Needs `markets:read`.
 // @Tags venues
 // @Produce json
 // @Security BearerAuth
 // @Security ApiKeyAuth
-// @Success 200 {object} map[string][]string "{\"venues\": [...]}"
+// @Success 200 {object} VenuesResponse
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
 // @Failure 403 {object} httperror.Response "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)"
 // @Failure 429 {object} httperror.Response "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After"
@@ -339,12 +342,21 @@ func (a *API) client(c *gin.Context) (venue.Client, error) {
 // @Failure 504 "Request timed out (empty body)"
 // @Router /v1/venues [get]
 func (a *API) venues(c *gin.Context) {
-	names := make([]string, 0, len(a.clients))
-	for n := range a.clients {
-		names = append(names, string(n))
+	out := VenuesResponse{Venues: make([]string, 0, len(a.clients)), Capabilities: map[string]venue.Capabilities{}}
+	for n, vc := range a.clients {
+		out.Venues = append(out.Venues, string(n))
+		if d, ok := vc.(venue.Describer); ok {
+			out.Capabilities[string(n)] = d.Capabilities()
+		}
 	}
-	slices.Sort(names)
-	c.JSON(http.StatusOK, map[string][]string{"venues": names})
+	slices.Sort(out.Venues)
+	c.JSON(http.StatusOK, out)
+}
+
+// VenuesResponse lists the venue names in alphabetical order and what each venue supports.
+type VenuesResponse struct {
+	Venues       []string                      `json:"venues"`
+	Capabilities map[string]venue.Capabilities `json:"capabilities"`
 }
 
 // markets returns the markets listed on the venue, sorted by symbol, all at once or a page at a time.
@@ -802,11 +814,12 @@ func (a *API) fills(c *gin.Context) {
 // @Description | `account` | Required. A wallet of one of your customers. |
 // @Description | `symbol` | Required. The market symbol. |
 // @Description | `side` | Required. `buy` or `sell`. |
-// @Description | `type` | Required. `limit` or `market`. |
+// @Description | `type` | Required. `limit`, `market` or `stop`. `GET /v1/venues` lists the types each venue takes. |
 // @Description | `size` | Required. A positive decimal string. |
-// @Description | `price` | Required for `limit` orders. Optional for `market` orders. |
+// @Description | `price` | Required for `limit` orders. Optional for `market` orders. On a `stop` order, the limit price once triggered; leave it out to trade at the market. |
+// @Description | `triggerPrice` | Required for `stop` orders, and only allowed on them. The price that sets the order off. |
 // @Description | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
-// @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+// @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
 // @Description | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
 // @Description
 // @Description - Decimal strings have up to 20 whole digits and 18 decimal places.
@@ -853,11 +866,12 @@ func (a *API) quote(c *gin.Context) {
 // @Description | `account` | Required. A wallet of one of your customers. |
 // @Description | `symbol` | Required. The market symbol. |
 // @Description | `side` | Required. `buy` or `sell`. |
-// @Description | `type` | Required. `limit` or `market`. |
+// @Description | `type` | Required. `limit`, `market` or `stop`. `GET /v1/venues` lists the types each venue takes. |
 // @Description | `size` | Required. A positive decimal string. |
-// @Description | `price` | Required for `limit` orders. Optional for `market` orders. |
+// @Description | `price` | Required for `limit` orders. Optional for `market` orders. On a `stop` order, the limit price once triggered; leave it out to trade at the market. |
+// @Description | `triggerPrice` | Required for `stop` orders, and only allowed on them. The price that sets the order off. |
 // @Description | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
-// @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. |
+// @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
 // @Description | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
 // @Description
 // @Description - Decimal strings have up to 20 whole digits and 18 decimal places.
@@ -1128,12 +1142,18 @@ func validateOrder(req venue.PlaceOrderRequest) error {
 		if !positiveDecimal(req.Price) {
 			return httperror.BadRequest("limit orders require a positive decimal price")
 		}
-	case venue.MarketOrder:
+	case venue.MarketOrder, venue.StopOrder:
 		if req.Price != "" && !positiveDecimal(req.Price) {
 			return httperror.BadRequest("price must be a positive decimal")
 		}
 	default:
-		return httperror.BadRequest("type must be limit or market")
+		return httperror.BadRequest("type must be limit, market or stop")
+	}
+	if (req.Type == venue.StopOrder) != (req.TriggerPrice != "") {
+		return httperror.BadRequest("triggerPrice is required for stop orders and only allowed on them")
+	}
+	if req.TriggerPrice != "" && !positiveDecimal(req.TriggerPrice) {
+		return httperror.BadRequest("triggerPrice must be a positive decimal")
 	}
 	if !positiveDecimal(req.Size) {
 		return httperror.BadRequest("size must be a positive decimal")

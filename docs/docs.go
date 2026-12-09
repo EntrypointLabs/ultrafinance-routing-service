@@ -305,7 +305,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Lists the trading venues the API serves.\n\n- Names come back in alphabetical order.\n- Use a name as the ` + "`" + `{venue}` + "`" + ` path segment of other routes.\n- Needs ` + "`" + `markets:read` + "`" + `.",
+                "description": "Lists the trading venues the API serves and what each one supports.\n\n- Names come back in alphabetical order.\n- Use a name as the ` + "`" + `{venue}` + "`" + ` path segment of other routes.\n- ` + "`" + `capabilities` + "`" + ` maps each venue to the order types, time in force values and actions it takes. Offer only those: anything else answers ` + "`" + `501` + "`" + ` ` + "`" + `unsupported` + "`" + ` or ` + "`" + `400` + "`" + `.\n- Needs ` + "`" + `markets:read` + "`" + `.",
                 "produces": [
                     "application/json"
                 ],
@@ -315,15 +315,9 @@ const docTemplate = `{
                 "summary": "List venues",
                 "responses": {
                     "200": {
-                        "description": "{\\\"venues\\\": [...]}",
+                        "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "array",
-                                "items": {
-                                    "type": "string"
-                                }
-                            }
+                            "$ref": "#/definitions/httpapi.VenuesResponse"
                         }
                     },
                     "401": {
@@ -537,6 +531,159 @@ const docTemplate = `{
                     },
                     "504": {
                         "description": "Request timed out (empty body)"
+                    }
+                }
+            }
+        },
+        "/v1/{venue}/accounts/{account}/claim": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Pays out a winning prediction position once its market has resolved.\n\n- ` + "`" + `symbol` + "`" + ` is the outcome you hold, such as ` + "`" + `POLY-123:YES` + "`" + `. Each winning contract pays 1 USDC.\n- Only ` + "`" + `jupiter_pm` + "`" + ` supports this. Other venues answer ` + "`" + `501` + "`" + ` ` + "`" + `unsupported` + "`" + `; World pays out on its own.\n- A position that is not ready to claim, or was already claimed, answers ` + "`" + `422` + "`" + ` ` + "`" + `rejected` + "`" + `. One you do not hold answers ` + "`" + `404` + "`" + `.\n- ` + "`" + `orderId` + "`" + ` in the reply is the position account, and ` + "`" + `filled` + "`" + ` the contracts paid out.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored response with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "accounts"
+                ],
+                "summary": "Claim a payout",
+                "parameters": [
+                    {
+                        "enum": [
+                            "jupiter_pm"
+                        ],
+                        "type": "string",
+                        "description": "Venue name",
+                        "name": "venue",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Account (wallet address) the caller is allowed to act on",
+                        "name": "account",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Replay key, at most 255 bytes, scoped per caller, method and path",
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "Outcome to claim",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/httpapi.ClaimRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/venue.OrderResult"
+                        }
+                    },
+                    "202": {
+                        "description": "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Venue, market or order not found",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "A request with the same Idempotency-Key is still running",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "413": {
+                        "description": "Request body too large",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "422": {
+                        "description": "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "423": {
+                        "description": "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal error",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "501": {
+                        "description": "Operation unsupported by the venue",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "502": {
+                        "description": "Upstream failure; nothing was submitted",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
                     }
                 }
             }
@@ -2085,7 +2232,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Sends an order to the venue.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The market symbol. |\n| ` + "`" + `side` + "`" + ` | Required. ` + "`" + `buy` + "`" + ` or ` + "`" + `sell` + "`" + `. |\n| ` + "`" + `type` + "`" + ` | Required. ` + "`" + `limit` + "`" + ` or ` + "`" + `market` + "`" + `. |\n| ` + "`" + `size` + "`" + ` | Required. A positive decimal string. |\n| ` + "`" + `price` + "`" + ` | Required for ` + "`" + `limit` + "`" + ` orders. Optional for ` + "`" + `market` + "`" + ` orders. |\n| ` + "`" + `tif` + "`" + ` | Optional. ` + "`" + `gtc` + "`" + ` (good till cancelled), ` + "`" + `ioc` + "`" + ` (immediate or cancel) or ` + "`" + `alo` + "`" + ` (add liquidity only). |\n| ` + "`" + `leverage` + "`" + `, ` + "`" + `slippage` + "`" + `, ` + "`" + `takeProfit` + "`" + `, ` + "`" + `stopLoss` + "`" + ` | Optional positive decimal strings. |\n| ` + "`" + `reduceOnly` + "`" + ` | Optional. When ` + "`" + `true` + "`" + `, the order can only shrink a position. |\n\n- Decimal strings have up to 20 whole digits and 18 decimal places.\n- Unknown fields in the body answer ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Without ` + "`" + `clientId` + "`" + `, the API derives one from the ` + "`" + `Idempotency-Key` + "`" + `: ` + "`" + `0x` + "`" + ` and the first 16 bytes of its SHA-256 hash, in hex.\n- ` + "`" + `status` + "`" + ` is the venue's answer, such as ` + "`" + `open` + "`" + `, ` + "`" + `filled` + "`" + ` or ` + "`" + `pending` + "`" + `. A Solana order that is sent but not yet confirmed comes back ` + "`" + `pending` + "`" + ` with ` + "`" + `txId` + "`" + ` set.\n- The order keeps running if you disconnect.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored response with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.\n- An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on ` + "`" + `jupiter` + "`" + `, ` + "`" + `world` + "`" + ` or ` + "`" + `jupiter_pm` + "`" + ` counts its ` + "`" + `size` + "`" + `. A ` + "`" + `phoenix` + "`" + ` or ` + "`" + `hyperliquid` + "`" + ` order counts its full position value, ` + "`" + `size` + "`" + ` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.\n- An order that would pass the limit answers ` + "`" + `403` + "`" + ` ` + "`" + `agent_daily_limit_exceeded` + "`" + `, and the message says how much of the limit is left. A retry with the same ` + "`" + `Idempotency-Key` + "`" + ` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.",
+                "description": "Sends an order to the venue.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The market symbol. |\n| ` + "`" + `side` + "`" + ` | Required. ` + "`" + `buy` + "`" + ` or ` + "`" + `sell` + "`" + `. |\n| ` + "`" + `type` + "`" + ` | Required. ` + "`" + `limit` + "`" + `, ` + "`" + `market` + "`" + ` or ` + "`" + `stop` + "`" + `. ` + "`" + `GET /v1/venues` + "`" + ` lists the types each venue takes. |\n| ` + "`" + `size` + "`" + ` | Required. A positive decimal string. |\n| ` + "`" + `price` + "`" + ` | Required for ` + "`" + `limit` + "`" + ` orders. Optional for ` + "`" + `market` + "`" + ` orders. On a ` + "`" + `stop` + "`" + ` order, the limit price once triggered; leave it out to trade at the market. |\n| ` + "`" + `triggerPrice` + "`" + ` | Required for ` + "`" + `stop` + "`" + ` orders, and only allowed on them. The price that sets the order off. |\n| ` + "`" + `tif` + "`" + ` | Optional. ` + "`" + `gtc` + "`" + ` (good till cancelled), ` + "`" + `ioc` + "`" + ` (immediate or cancel) or ` + "`" + `alo` + "`" + ` (add liquidity only). |\n| ` + "`" + `leverage` + "`" + `, ` + "`" + `slippage` + "`" + `, ` + "`" + `takeProfit` + "`" + `, ` + "`" + `stopLoss` + "`" + ` | Optional positive decimal strings. On Hyperliquid, ` + "`" + `leverage` + "`" + ` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |\n| ` + "`" + `reduceOnly` + "`" + ` | Optional. When ` + "`" + `true` + "`" + `, the order can only shrink a position. |\n\n- Decimal strings have up to 20 whole digits and 18 decimal places.\n- Unknown fields in the body answer ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Without ` + "`" + `clientId` + "`" + `, the API derives one from the ` + "`" + `Idempotency-Key` + "`" + `: ` + "`" + `0x` + "`" + ` and the first 16 bytes of its SHA-256 hash, in hex.\n- ` + "`" + `status` + "`" + ` is the venue's answer, such as ` + "`" + `open` + "`" + `, ` + "`" + `filled` + "`" + ` or ` + "`" + `pending` + "`" + `. A Solana order that is sent but not yet confirmed comes back ` + "`" + `pending` + "`" + ` with ` + "`" + `txId` + "`" + ` set.\n- The order keeps running if you disconnect.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored response with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.\n- An agent key whose agent has a daily limit has each order counted in USD against that limit for the UTC day. A buy on ` + "`" + `jupiter` + "`" + `, ` + "`" + `world` + "`" + ` or ` + "`" + `jupiter_pm` + "`" + ` counts its ` + "`" + `size` + "`" + `. A ` + "`" + `phoenix` + "`" + ` or ` + "`" + `hyperliquid` + "`" + ` order counts its full position value, ` + "`" + `size` + "`" + ` times its price, whatever the leverage; a market order uses its worst price after slippage. Sells of spot and prediction shares and reduce-only orders count nothing.\n- An order that would pass the limit answers ` + "`" + `403` + "`" + ` ` + "`" + `agent_daily_limit_exceeded` + "`" + `, and the message says how much of the limit is left. A retry with the same ` + "`" + `Idempotency-Key` + "`" + ` is counted once. An order the venue refuses is given back; one with an unknown outcome stays counted.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2371,6 +2518,150 @@ const docTemplate = `{
                         }
                     }
                 }
+            },
+            "patch": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Changes an open order in place, keeping its side and market.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The order's market. |\n| ` + "`" + `orderId` + "`" + ` or ` + "`" + `clientId` + "`" + ` | Required. Send either one. |\n| ` + "`" + `price` + "`" + `, ` + "`" + `size` + "`" + `, ` + "`" + `triggerPrice` + "`" + ` | Send at least one, as a positive decimal string. A field you leave out keeps the order's value. |\n\n- Only Hyperliquid supports this. Other venues answer ` + "`" + `501` + "`" + ` ` + "`" + `unsupported` + "`" + `; cancel and place a new order there.\n- ` + "`" + `triggerPrice` + "`" + ` applies to stop, take profit and stop loss orders only.\n- When the business charges a builder fee, the new size may not be larger than the open size.\n- Send an ` + "`" + `Idempotency-Key` + "`" + ` header. A replay returns the stored response with ` + "`" + `Idempotent-Replayed: true` + "`" + `.\n- A ` + "`" + `202` + "`" + ` with code ` + "`" + `outcome_unknown` + "`" + ` means the venue got the request but the result is unclear. Check the account before you retry.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "orders"
+                ],
+                "summary": "Modify an order",
+                "parameters": [
+                    {
+                        "enum": [
+                            "hyperliquid"
+                        ],
+                        "type": "string",
+                        "description": "Venue name",
+                        "name": "venue",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Replay key, at most 255 bytes, scoped per caller, method and path",
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "Order to change and its new values",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/venue.ModifyOrderRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/venue.OrderResult"
+                        }
+                    },
+                    "202": {
+                        "description": "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Venue, market or order not found",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "A request with the same Idempotency-Key is still running",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "413": {
+                        "description": "Request body too large",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "422": {
+                        "description": "Venue rejected the order (rejected), the account holds too little (insufficient_funds), the order is outside the business's trading rules (trade_refused, order_above_cap, daily_turnover_exceeded, price_outside_band, leverage_above_cap, builder_missing), or Idempotency-Key reused with a different request",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "423": {
+                        "description": "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal error",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "501": {
+                        "description": "Operation unsupported by the venue",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "502": {
+                        "description": "Upstream failure; nothing was submitted",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Venue or signer not configured, or idempotency store full, or the API key or account check is unavailable (auth_unavailable)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    }
+                }
             }
         },
         "/v1/{venue}/quote": {
@@ -2383,7 +2674,7 @@ const docTemplate = `{
                         "ApiKeyAuth": []
                     }
                 ],
-                "description": "Prices an order without placing it.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The market symbol. |\n| ` + "`" + `side` + "`" + ` | Required. ` + "`" + `buy` + "`" + ` or ` + "`" + `sell` + "`" + `. |\n| ` + "`" + `type` + "`" + ` | Required. ` + "`" + `limit` + "`" + ` or ` + "`" + `market` + "`" + `. |\n| ` + "`" + `size` + "`" + ` | Required. A positive decimal string. |\n| ` + "`" + `price` + "`" + ` | Required for ` + "`" + `limit` + "`" + ` orders. Optional for ` + "`" + `market` + "`" + ` orders. |\n| ` + "`" + `tif` + "`" + ` | Optional. ` + "`" + `gtc` + "`" + ` (good till cancelled), ` + "`" + `ioc` + "`" + ` (immediate or cancel) or ` + "`" + `alo` + "`" + ` (add liquidity only). |\n| ` + "`" + `leverage` + "`" + `, ` + "`" + `slippage` + "`" + `, ` + "`" + `takeProfit` + "`" + `, ` + "`" + `stopLoss` + "`" + ` | Optional positive decimal strings. |\n| ` + "`" + `reduceOnly` + "`" + ` | Optional. When ` + "`" + `true` + "`" + `, the order can only shrink a position. |\n\n- Decimal strings have up to 20 whole digits and 18 decimal places.\n- Unknown fields in the body answer ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Takes no ` + "`" + `Idempotency-Key` + "`" + `, because nothing is placed.\n- Needs ` + "`" + `trading:read` + "`" + `.",
+                "description": "Prices an order without placing it.\n\n| Field | Rule |\n| --- | --- |\n| ` + "`" + `account` + "`" + ` | Required. A wallet of one of your customers. |\n| ` + "`" + `symbol` + "`" + ` | Required. The market symbol. |\n| ` + "`" + `side` + "`" + ` | Required. ` + "`" + `buy` + "`" + ` or ` + "`" + `sell` + "`" + `. |\n| ` + "`" + `type` + "`" + ` | Required. ` + "`" + `limit` + "`" + `, ` + "`" + `market` + "`" + ` or ` + "`" + `stop` + "`" + `. ` + "`" + `GET /v1/venues` + "`" + ` lists the types each venue takes. |\n| ` + "`" + `size` + "`" + ` | Required. A positive decimal string. |\n| ` + "`" + `price` + "`" + ` | Required for ` + "`" + `limit` + "`" + ` orders. Optional for ` + "`" + `market` + "`" + ` orders. On a ` + "`" + `stop` + "`" + ` order, the limit price once triggered; leave it out to trade at the market. |\n| ` + "`" + `triggerPrice` + "`" + ` | Required for ` + "`" + `stop` + "`" + ` orders, and only allowed on them. The price that sets the order off. |\n| ` + "`" + `tif` + "`" + ` | Optional. ` + "`" + `gtc` + "`" + ` (good till cancelled), ` + "`" + `ioc` + "`" + ` (immediate or cancel) or ` + "`" + `alo` + "`" + ` (add liquidity only). |\n| ` + "`" + `leverage` + "`" + `, ` + "`" + `slippage` + "`" + `, ` + "`" + `takeProfit` + "`" + `, ` + "`" + `stopLoss` + "`" + ` | Optional positive decimal strings. On Hyperliquid, ` + "`" + `leverage` + "`" + ` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |\n| ` + "`" + `reduceOnly` + "`" + ` | Optional. When ` + "`" + `true` + "`" + `, the order can only shrink a position. |\n\n- Decimal strings have up to 20 whole digits and 18 decimal places.\n- Unknown fields in the body answer ` + "`" + `400` + "`" + ` ` + "`" + `bad_request` + "`" + `.\n- Takes no ` + "`" + `Idempotency-Key` + "`" + `, because nothing is placed.\n- Needs ` + "`" + `trading:read` + "`" + `.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2503,6 +2794,15 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "httpapi.ClaimRequest": {
+            "type": "object",
+            "properties": {
+                "symbol": {
+                    "type": "string",
+                    "example": "POLY-123:YES"
+                }
+            }
+        },
         "httpapi.CollateralRequest": {
             "type": "object",
             "properties": {
@@ -2599,6 +2899,23 @@ const docTemplate = `{
                 "slippage": {
                     "type": "string",
                     "example": "0.01"
+                }
+            }
+        },
+        "httpapi.VenuesResponse": {
+            "type": "object",
+            "properties": {
+                "capabilities": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/venue.Capabilities"
+                    }
+                },
+                "venues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },
@@ -2939,6 +3256,56 @@ const docTemplate = `{
                 }
             }
         },
+        "venue.Capabilities": {
+            "type": "object",
+            "properties": {
+                "cancelAll": {
+                    "type": "boolean"
+                },
+                "cancelOrder": {
+                    "type": "boolean"
+                },
+                "claim": {
+                    "type": "boolean"
+                },
+                "collateral": {
+                    "type": "boolean"
+                },
+                "fills": {
+                    "type": "boolean"
+                },
+                "leverage": {
+                    "type": "boolean"
+                },
+                "modifyOrder": {
+                    "type": "boolean"
+                },
+                "openOrders": {
+                    "type": "boolean"
+                },
+                "orderHistory": {
+                    "type": "boolean"
+                },
+                "orderTypes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/venue.OrderType"
+                    }
+                },
+                "reduceOnly": {
+                    "type": "boolean"
+                },
+                "takeProfitStopLoss": {
+                    "type": "boolean"
+                },
+                "timeInForce": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/venue.TimeInForce"
+                    }
+                }
+            }
+        },
         "venue.Fill": {
             "type": "object",
             "properties": {
@@ -3069,6 +3436,32 @@ const docTemplate = `{
                 "Prediction"
             ]
         },
+        "venue.ModifyOrderRequest": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string"
+                },
+                "clientId": {
+                    "type": "string"
+                },
+                "orderId": {
+                    "type": "string"
+                },
+                "price": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "string"
+                },
+                "symbol": {
+                    "type": "string"
+                },
+                "triggerPrice": {
+                    "type": "string"
+                }
+            }
+        },
         "venue.Name": {
             "type": "string",
             "enum": [
@@ -3120,6 +3513,9 @@ const docTemplate = `{
                     "$ref": "#/definitions/venue.TimeInForce"
                 },
                 "time": {
+                    "type": "string"
+                },
+                "triggerPrice": {
                     "type": "string"
                 },
                 "type": {
@@ -3192,11 +3588,13 @@ const docTemplate = `{
             "type": "string",
             "enum": [
                 "limit",
-                "market"
+                "market",
+                "stop"
             ],
             "x-enum-varnames": [
                 "LimitOrder",
-                "MarketOrder"
+                "MarketOrder",
+                "StopOrder"
             ]
         },
         "venue.PlaceOrderRequest": {
@@ -3238,6 +3636,9 @@ const docTemplate = `{
                 "tif": {
                     "$ref": "#/definitions/venue.TimeInForce"
                 },
+                "triggerPrice": {
+                    "type": "string"
+                },
                 "type": {
                     "$ref": "#/definitions/venue.OrderType"
                 }
@@ -3246,6 +3647,9 @@ const docTemplate = `{
         "venue.Position": {
             "type": "object",
             "properties": {
+                "claimable": {
+                    "type": "boolean"
+                },
                 "entryPrice": {
                     "type": "string"
                 },

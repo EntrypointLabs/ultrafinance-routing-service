@@ -1,6 +1,7 @@
 package hyperliquid
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -192,22 +193,58 @@ func (c *Client) lowerLeverage(ctx context.Context, account string, above signer
 	if err != nil {
 		return err
 	}
+	_, isCross, err := c.activeLeverage(ctx, account, a)
+	if err != nil {
+		return err
+	}
+	return c.leverageBeforeOrder(ctx, account, a, min(above.Cap, a.MaxLeverage), isCross)
+}
+
+// activeLeverage reads the leverage an account has set on a perp and whether it is cross margin; a market that trades on isolated margin only is never cross.
+func (c *Client) activeLeverage(ctx context.Context, account string, a asset) (int, bool, error) {
 	var data struct {
 		Leverage struct {
-			Type string `json:"type"`
+			Type  string `json:"type"`
+			Value int    `json:"value"`
 		} `json:"leverage"`
 	}
 	if err := c.info(ctx, map[string]any{"type": "activeAssetData", "user": account, "coin": a.Coin}, &data); err != nil {
-		return err
+		return 0, false, err
 	}
-	action := updateLeverageAction{Type: "updateLeverage", Asset: a.Index, IsCross: data.Leverage.Type != "isolated", Leverage: min(above.Cap, a.MaxLeverage)}
-	if _, err := c.exchange(ctx, account, action, 0); err != nil {
+	return data.Leverage.Value, data.Leverage.Type != "isolated" && !a.Isolated, nil
+}
+
+// leverageBeforeOrder sets the account's leverage on a market before an order is sent, reporting an unknown outcome as an upstream error because the order itself was never sent.
+func (c *Client) leverageBeforeOrder(ctx context.Context, account string, a asset, leverage int, isCross bool) error {
+	if err := c.UpdateLeverage(ctx, account, a.Symbol, leverage, isCross); err != nil {
 		if errors.Is(err, venue.ErrUnconfirmed) {
-			return fmt.Errorf("%w: lowering leverage on %s had an unknown outcome; the order was not sent", venue.ErrUpstream, a.Symbol)
+			return fmt.Errorf("%w: setting leverage on %s had an unknown outcome; the order was not sent", venue.ErrUpstream, a.Symbol)
 		}
 		return err
 	}
 	return nil
+}
+
+// orderLeverage applies the leverage an order asks for, keeping the account's margin mode on that market; it sends nothing when the account already has it, so a retried order sets it once.
+func (c *Client) orderLeverage(ctx context.Context, account string, a asset, requested string) error {
+	if requested == "" {
+		return nil
+	}
+	if a.Spot {
+		return fmt.Errorf("%w: leverage on spot market %s", venue.ErrUnsupported, a.Symbol)
+	}
+	leverage, err := strconv.Atoi(requested)
+	if err != nil || leverage < 1 || leverage > a.MaxLeverage {
+		return fmt.Errorf("%w: leverage must be a whole number from 1 to %d for %s", venue.ErrInvalidOrder, a.MaxLeverage, a.Symbol)
+	}
+	current, isCross, err := c.activeLeverage(ctx, account, a)
+	if err != nil {
+		return err
+	}
+	if current == leverage {
+		return nil
+	}
+	return c.leverageBeforeOrder(ctx, account, a, leverage, isCross)
 }
 
 // parseLeg reads Hyperliquid's result for one order or cancel into our shared result shape.
@@ -301,7 +338,7 @@ func (c *Client) Mid(ctx context.Context, symbol string) (*big.Rat, error) {
 // midPrice fetches the current middle price for a market.
 func (c *Client) midPrice(ctx context.Context, a asset) (*big.Rat, error) {
 	var mids map[string]string
-	if err := c.info(ctx, map[string]any{"type": "allMids"}, &mids); err != nil {
+	if err := c.info(ctx, map[string]any{"type": "allMids", "dex": a.Dex}, &mids); err != nil {
 		return nil, err
 	}
 	px, ok := mids[a.Coin]
@@ -330,7 +367,7 @@ func (c *Client) slippageOf(s string) (*big.Rat, error) {
 	return v, nil
 }
 
-// triggerOrder builds a take-profit or stop-loss order that closes the position at market once a price is hit.
+// triggerOrder builds a take-profit or stop-loss order that closes the position at market once a price is hit; stopOrder reuses it for a standalone stop.
 func triggerOrder(a asset, isBuy bool, size, trigger, tpsl string, slippage *big.Rat) (orderWire, error) {
 	px, triggerPx, err := priceToWire(trigger, tpsl, a)
 	if err != nil {
@@ -338,6 +375,28 @@ func triggerOrder(a asset, isBuy bool, size, trigger, tpsl string, slippage *big
 	}
 	limitPx := ratString(slippagePrice(px, isBuy, slippage, a))
 	return orderWire{Asset: a.Index, IsBuy: isBuy, Price: limitPx, Size: size, ReduceOnly: true, OrderType: orderTypeWire{Trigger: &triggerWire{IsMarket: true, TriggerPx: triggerPx, Tpsl: tpsl}}}, nil
+}
+
+// stopOrder turns main into a stop that waits for the request's trigger price: a stop limit at the request's price, or without one a stop market whose limit is the trigger moved by the slippage.
+func stopOrder(a asset, main orderWire, req venue.PlaceOrderRequest, slippage *big.Rat) (orderWire, error) {
+	if req.TriggerPrice == "" {
+		return orderWire{}, fmt.Errorf("%w: a stop order requires triggerPrice", venue.ErrInvalidOrder)
+	}
+	if req.TakeProfit != "" || req.StopLoss != "" {
+		return orderWire{}, fmt.Errorf("%w: a stop order takes no takeProfit or stopLoss", venue.ErrInvalidOrder)
+	}
+	w, err := triggerOrder(a, main.IsBuy, main.Size, req.TriggerPrice, "sl", slippage)
+	if err != nil {
+		return orderWire{}, err
+	}
+	w.ReduceOnly, w.Cloid = main.ReduceOnly, main.Cloid
+	if req.Price != "" {
+		if _, w.Price, err = priceToWire(req.Price, "price", a); err != nil {
+			return orderWire{}, err
+		}
+		w.OrderType.Trigger.IsMarket = false
+	}
+	return w, nil
 }
 
 // builtOrder is a ready-to-send order request with its market and the names of each part.
@@ -349,9 +408,6 @@ type builtOrder struct {
 
 // buildOrder checks a place-order request and turns it into a Hyperliquid order with any take-profit and stop-loss parts.
 func (c *Client) buildOrder(ctx context.Context, req venue.PlaceOrderRequest) (builtOrder, error) {
-	if req.Leverage != "" {
-		return builtOrder{}, fmt.Errorf("%w: leverage is not set by orders, use UpdateLeverage", venue.ErrInvalidOrder)
-	}
 	isBuy := req.Side == venue.Buy
 	if !isBuy && req.Side != venue.Sell {
 		return builtOrder{}, fmt.Errorf("%w: side must be buy or sell", venue.ErrInvalidOrder)
@@ -389,6 +445,10 @@ func (c *Client) buildOrder(ctx context.Context, req venue.PlaceOrderRequest) (b
 			return builtOrder{}, err
 		}
 		main.OrderType.Limit = &limitWire{Tif: tif}
+	case venue.StopOrder:
+		if main, err = stopOrder(a, main, req, slippage); err != nil {
+			return builtOrder{}, err
+		}
 	default:
 		return builtOrder{}, fmt.Errorf("%w: unsupported order type %q", venue.ErrInvalidOrder, req.Type)
 	}
@@ -408,10 +468,13 @@ func (c *Client) buildOrder(ctx context.Context, req venue.PlaceOrderRequest) (b
 	return b, nil
 }
 
-// PlaceOrder sends an order to Hyperliquid and returns what happened, keeping our order ID even on failure.
+// PlaceOrder sets the leverage the order asks for, sends the order to Hyperliquid and returns what happened, keeping our order ID even on failure.
 func (c *Client) PlaceOrder(ctx context.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
 	b, err := c.buildOrder(ctx, req)
 	if err != nil {
+		return venue.OrderResult{}, err
+	}
+	if err := c.orderLeverage(ctx, req.Account, b.asset, req.Leverage); err != nil {
 		return venue.OrderResult{}, err
 	}
 	statuses, err := c.exchange(ctx, req.Account, b.action, len(b.action.Orders))
@@ -535,7 +598,7 @@ func (c *Client) CancelAll(ctx context.Context, account, symbol string) ([]venue
 	if err != nil {
 		return nil, err
 	}
-	open, err := c.frontendOpenOrders(ctx, account)
+	open, err := c.frontendOpenOrders(ctx, account, u)
 	if err != nil {
 		return nil, err
 	}
@@ -583,3 +646,109 @@ func (c *Client) UpdateLeverage(ctx context.Context, account, symbol string, lev
 	_, err = c.exchange(ctx, account, updateLeverageAction{Type: "updateLeverage", Asset: a.Index, IsCross: isCross, Leverage: leverage}, 0)
 	return err
 }
+
+// modifyWire is one order change in a batchModify action: the order number it replaces and the whole new order.
+type modifyWire struct {
+	Oid   int64     `json:"oid" msgpack:"oid"`
+	Order orderWire `json:"order" msgpack:"order"`
+}
+
+// batchModifyAction is the request that replaces open orders in place; Hyperliquid answers one status per change.
+type batchModifyAction struct {
+	Type     string       `json:"type" msgpack:"type"`
+	Modifies []modifyWire `json:"modifies" msgpack:"modifies"`
+}
+
+// openOrder finds an account's open order on a market's dex by its order number or our own order ID.
+func (c *Client) openOrder(ctx context.Context, account string, a asset, orderID, clientID string) (wireOrder, error) {
+	var open []wireOrder
+	if err := c.info(ctx, map[string]any{"type": "frontendOpenOrders", "user": account, "dex": a.Dex}, &open); err != nil {
+		return wireOrder{}, err
+	}
+	cloid := toCloid(clientID)
+	for _, o := range open {
+		if o.Coin == a.Coin && ((orderID != "" && strconv.FormatInt(o.Oid, 10) == orderID) || (orderID == "" && cloid != "" && strings.EqualFold(o.Cloid, cloid))) {
+			return o, nil
+		}
+	}
+	return wireOrder{}, fmt.Errorf("%w: no open order %s on %s", venue.ErrNotFound, cmp.Or(orderID, clientID), a.Symbol)
+}
+
+// modifiedOrder builds the whole new order for a change: the open order as it stands with the requested price, size or trigger price put in; a stop market whose trigger moves gets its limit moved with it.
+func (c *Client) modifiedOrder(a asset, o wireOrder, req venue.ModifyOrderRequest) (orderWire, error) {
+	w := orderWire{Asset: a.Index, IsBuy: o.Side == "B", Price: o.LimitPx, Size: o.Sz, ReduceOnly: o.ReduceOnly, Cloid: o.Cloid}
+	var err error
+	if req.Size != "" {
+		if w.Size, err = sizeToWire(req.Size, a); err != nil {
+			return orderWire{}, err
+		}
+	}
+	if !o.IsTrigger {
+		if req.TriggerPrice != "" {
+			return orderWire{}, fmt.Errorf("%w: order %d has no trigger price to change", venue.ErrInvalidOrder, o.Oid)
+		}
+		tif, err := tifToWire(tifFromWire(o.Tif))
+		if err != nil {
+			return orderWire{}, err
+		}
+		w.OrderType.Limit = &limitWire{Tif: tif}
+		if req.Price != "" {
+			_, w.Price, err = priceToWire(req.Price, "price", a)
+		}
+		return w, err
+	}
+	tpsl := "sl"
+	if strings.Contains(o.OrderType, "Take Profit") {
+		tpsl = "tp"
+	}
+	isMarket := strings.Contains(o.OrderType, "Market")
+	trigger := cmp.Or(req.TriggerPrice, o.TriggerPx)
+	if isMarket && req.TriggerPrice != "" && req.Price == "" {
+		t, err := triggerOrder(a, w.IsBuy, w.Size, trigger, tpsl, c.maxSlippage)
+		if err != nil {
+			return orderWire{}, err
+		}
+		w.Price, w.OrderType = t.Price, t.OrderType
+		return w, nil
+	}
+	if req.Price != "" {
+		if _, w.Price, err = priceToWire(req.Price, "price", a); err != nil {
+			return orderWire{}, err
+		}
+	}
+	if _, trigger, err = priceToWire(trigger, "triggerPrice", a); err != nil {
+		return orderWire{}, err
+	}
+	w.OrderType.Trigger = &triggerWire{IsMarket: isMarket, TriggerPx: trigger, Tpsl: tpsl}
+	return w, nil
+}
+
+// ModifyOrder changes an open order's price, size or trigger price in place with Hyperliquid's batchModify, keeping its side, market, margin and our order ID; the wallet refuses a change that grows the order or moves it to another market or side while a builder fee is due.
+func (c *Client) ModifyOrder(ctx context.Context, req venue.ModifyOrderRequest) (venue.OrderResult, error) {
+	if req.Price == "" && req.Size == "" && req.TriggerPrice == "" {
+		return venue.OrderResult{}, fmt.Errorf("%w: give a new price, size or triggerPrice", venue.ErrInvalidOrder)
+	}
+	a, err := c.resolve(ctx, req.Symbol)
+	if err != nil {
+		return venue.OrderResult{}, err
+	}
+	o, err := c.openOrder(ctx, req.Account, a, req.OrderID, req.ClientID)
+	if err != nil {
+		return venue.OrderResult{}, err
+	}
+	w, err := c.modifiedOrder(a, o, req)
+	if err != nil {
+		return venue.OrderResult{}, err
+	}
+	statuses, err := c.exchange(ctx, req.Account, batchModifyAction{Type: "batchModify", Modifies: []modifyWire{{Oid: o.Oid, Order: w}}}, 1)
+	if err != nil {
+		return venue.OrderResult{Venue: venue.Hyperliquid, Symbol: a.Symbol, OrderID: strconv.FormatInt(o.Oid, 10), ClientID: o.Cloid}, err
+	}
+	res, err := legsOutcome(statuses, []string{"modify"}, a.Symbol)
+	res.OrderID = cmp.Or(res.OrderID, strconv.FormatInt(o.Oid, 10))
+	res.ClientID = cmp.Or(res.ClientID, o.Cloid)
+	return res, err
+}
+
+// This line makes the build fail if Client stops being able to change open orders.
+var _ venue.Modifier = (*Client)(nil)

@@ -44,6 +44,12 @@ var restInfoFixtures = map[string]string{
 	"allMids":                `{"ETH":"3100.5","BTC":"61005"}`,
 	"userFees":               `{"userCrossRate":"0.00045","userAddRate":"0.00015","userSpotCrossRate":"0.0007","userSpotAddRate":"0.0004"}`,
 	"activeAssetData":        `{"user":"0xabc","coin":"ETH","leverage":{"type":"isolated","value":20},"maxTradeSzs":["1","1"],"availableToTrade":["1","1"]}`,
+	"perpDexs":               `[null,{"name":"xyz","fullName":"XYZ"}]`,
+	"perpCategories":         `[["xyz:TSLA","stock"],["BTC","crypto"]]`,
+	"metaAndAssetCtxs:xyz":   `[{"universe":[{"name":"xyz:TSLA","szDecimals":3,"maxLeverage":10,"marginMode":"strictIsolated","onlyIsolated":true}],"collateralToken":0},[{"funding":"0.00001","openInterest":"10","prevDayPx":"350","dayNtlVlm":"20000","oraclePx":"356","markPx":"356.2","midPx":"356.1","impactPxs":["356","356.2"]}]]`,
+	"clearinghouseState:xyz": `{"marginSummary":{"accountValue":"0","totalMarginUsed":"0"},"withdrawable":"0","assetPositions":[{"type":"oneWay","position":{"coin":"xyz:TSLA","szi":"2","entryPx":"350","positionValue":"712","unrealizedPnl":"12","liquidationPx":"200","marginUsed":"71","leverage":{"type":"isolated","value":10}}}],"time":1700000000000}`,
+	"frontendOpenOrders:xyz": `[{"coin":"xyz:TSLA","side":"A","limitPx":"340","sz":"1","oid":91,"timestamp":1700000000000,"origSz":"1","cloid":null,"reduceOnly":true,"orderType":"Stop Market","tif":null,"isTrigger":true,"triggerPx":"345"}]`,
+	"allMids:xyz":            `{"xyz:TSLA":"356.1"}`,
 }
 
 // restFake is a fake Hyperliquid server that records the requests it receives.
@@ -66,7 +72,13 @@ func defaultExchange(w http.ResponseWriter, action map[string]any) {
 		}
 		_, _ = io.WriteString(w, `{"status":"ok","response":{"type":"order","data":{"statuses":[`+strings.Join(statuses, ",")+`]}}}`)
 	case "cancel":
-		_, _ = io.WriteString(w, `{"status":"ok","response":{"type":"cancel","data":{"statuses":["success",{"error":"already filled"}]}}}`)
+		statuses := []string{`"success"`, `{"error":"already filled"}`}
+		for range len(action["cancels"].([]any)) - 2 {
+			statuses = append(statuses, `"success"`)
+		}
+		_, _ = io.WriteString(w, `{"status":"ok","response":{"type":"cancel","data":{"statuses":[`+strings.Join(statuses, ",")+`]}}}`)
+	case "batchModify":
+		_, _ = io.WriteString(w, `{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":92}}]}}}`)
 	default:
 		_, _ = io.WriteString(w, `{"status":"ok","response":{"type":"default"}}`)
 	}
@@ -83,6 +95,9 @@ func (f *restFake) handler(w http.ResponseWriter, r *http.Request) {
 	case "/info":
 		typ := req["type"].(string)
 		f.infoCalls[typ]++
+		if dex, _ := req["dex"].(string); dex != "" {
+			typ += ":" + dex
+		}
 		if typ == "l2Book" {
 			f.l2Bodies = append(f.l2Bodies, req)
 		}
@@ -263,7 +278,11 @@ func TestEndToEnd(t *testing.T) {
 	t.Run("market data", func(t *testing.T) {
 		markets, err := c.Markets(ctx)
 		require.NoError(t, err)
-		require.Len(t, markets, 4)
+		require.Len(t, markets, 5)
+		tsla, err := c.Market(ctx, "xyz:TSLA")
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{"asset": "110000", "assetClass": "stocks", "coin": "xyz:TSLA", "dex": "xyz", "marginMode": "isolated", "szDecimals": "3", "venueStatus": "active"}, tsla.Extra)
+		require.Equal(t, "TSLA", tsla.Base)
 		hype, err := c.Market(ctx, "HYPE/USDC")
 		require.NoError(t, err)
 		require.Equal(t, venue.Spot, hype.Kind)
@@ -320,10 +339,12 @@ func TestEndToEnd(t *testing.T) {
 
 		open, err := c.OpenOrders(ctx, acct)
 		require.NoError(t, err)
-		require.Len(t, open, 2)
+		require.Len(t, open, 3)
 		require.Equal(t, "0.2", open[0].Filled)
 		require.Equal(t, "HYPE/USDC", open[1].Symbol)
 		require.Equal(t, venue.ALO, open[1].TIF)
+		require.Equal(t, venue.StopOrder, open[2].Type)
+		require.Equal(t, "345", open[2].TriggerPrice)
 
 		hist, err := c.OrderHistory(ctx, acct, 10)
 		require.NoError(t, err)
@@ -369,12 +390,13 @@ func TestEndToEnd(t *testing.T) {
 		res, err := c.CancelAll(context.Background(), "0xabc", "")
 		require.ErrorIs(t, err, venue.ErrRejected)
 		require.ErrorContains(t, err, "cancel oid 8: already filled")
-		require.Len(t, res, 2)
+		require.Len(t, res, 3)
 		require.Equal(t, venue.StatusCancelled, res[0].Status)
 		require.Equal(t, venue.StatusRejected, res[1].Status)
 		cancels := f.exchange[0]["action"].(map[string]any)["cancels"].([]any)
 		require.Equal(t, map[string]any{"a": float64(1), "o": float64(7)}, cancels[0])
 		require.Equal(t, map[string]any{"a": float64(10001), "o": float64(8)}, cancels[1])
+		require.Equal(t, map[string]any{"a": float64(110000), "o": float64(91)}, cancels[2])
 	})
 }
 
@@ -693,24 +715,94 @@ func TestOrderValidation(t *testing.T) {
 		require.Empty(t, f2.exchange)
 	})
 
-	t.Run("leverage only via update leverage", func(t *testing.T) {
+	t.Run("order leverage is set first, once, keeping the margin mode", func(t *testing.T) {
 		c, f := newRESTClient(t)
-		_, err := c.PlaceOrder(context.Background(), orderReq(func(r *venue.PlaceOrderRequest) { r.Leverage = "10" }))
-		require.ErrorIs(t, err, venue.ErrInvalidOrder)
-		require.ErrorContains(t, err, "UpdateLeverage")
+		ctx := context.Background()
+		for _, bad := range []string{"41", "0", "2.5"} {
+			_, err := c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) { r.Symbol, r.Leverage = "BTC", bad }))
+			require.ErrorIs(t, err, venue.ErrInvalidOrder, bad)
+		}
+		_, err := c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) {
+			r.Symbol, r.Size, r.Price, r.Leverage = "PURR/USDC", "100", "0.2", "2"
+		}))
+		require.ErrorIs(t, err, venue.ErrUnsupported)
 		require.Empty(t, f.exchange)
 
-		require.ErrorIs(t, c.UpdateLeverage(context.Background(), "0xabc", "BTC", 41, false), venue.ErrInvalidOrder)
-		require.ErrorIs(t, c.UpdateLeverage(context.Background(), "0xabc", "BTC", 0, false), venue.ErrInvalidOrder)
-		require.ErrorIs(t, c.UpdateLeverage(context.Background(), "0xabc", "HYPE/USDC", 2, false), venue.ErrUnsupported)
-		require.Empty(t, f.exchange)
+		_, err = c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) { r.Leverage = "20" }))
+		require.NoError(t, err)
+		require.Len(t, f.exchange, 1, "the account already has 20x, so only the order is sent")
+		require.Equal(t, "order", f.exchange[0]["action"].(map[string]any)["type"])
 
-		require.NoError(t, c.UpdateLeverage(context.Background(), "0xabc", "BTC", 40, false))
-		action := f.exchange[0]["action"].(map[string]any)
-		require.Equal(t, map[string]any{"type": "updateLeverage", "asset": float64(0), "isCross": false, "leverage": float64(40)}, action)
+		_, err = c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) { r.Leverage = "5" }))
+		require.NoError(t, err)
+		require.Len(t, f.exchange, 3)
+		require.Equal(t, map[string]any{"type": "updateLeverage", "asset": float64(1), "isCross": false, "leverage": float64(5)}, f.exchange[1]["action"])
+		require.Equal(t, "order", f.exchange[2]["action"].(map[string]any)["type"])
 
 		f.respond = respondWith(`{"status":"ok","response":{"type":"order"}}`)
-		require.ErrorIs(t, c.UpdateLeverage(context.Background(), "0xabc", "BTC", 10, true), venue.ErrUnconfirmed)
+		_, err = c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) { r.Leverage = "5" }))
+		require.ErrorIs(t, err, venue.ErrUpstream)
+		require.ErrorContains(t, err, "the order was not sent")
+		require.Len(t, f.exchange, 4)
+
+		require.ErrorIs(t, c.UpdateLeverage(ctx, "0xabc", "BTC", 41, false), venue.ErrInvalidOrder)
+		require.ErrorIs(t, c.UpdateLeverage(ctx, "0xabc", "HYPE/USDC", 2, false), venue.ErrUnsupported)
+	})
+
+	t.Run("stop orders wait for their trigger", func(t *testing.T) {
+		c, f := newRESTClient(t)
+		ctx := context.Background()
+		_, err := c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) { r.Type, r.Price = venue.StopOrder, "" }))
+		require.ErrorIs(t, err, venue.ErrInvalidOrder)
+		_, err = c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) {
+			r.Type, r.Price, r.TriggerPrice, r.StopLoss = venue.StopOrder, "", "3000", "2900"
+		}))
+		require.ErrorIs(t, err, venue.ErrInvalidOrder)
+		require.Empty(t, f.exchange)
+
+		_, err = c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) {
+			r.Side, r.Type, r.Price, r.TriggerPrice, r.ReduceOnly = venue.Sell, venue.StopOrder, "", "3000", true
+		}))
+		require.NoError(t, err)
+		action := f.exchange[0]["action"].(map[string]any)
+		require.Equal(t, "na", action["grouping"])
+		o := action["orders"].([]any)[0].(map[string]any)
+		require.Equal(t, true, o["r"])
+		require.Equal(t, "2910", o["p"])
+		require.Equal(t, map[string]any{"trigger": map[string]any{"isMarket": true, "triggerPx": "3000", "tpsl": "sl"}}, o["t"])
+
+		_, err = c.PlaceOrder(ctx, orderReq(func(r *venue.PlaceOrderRequest) {
+			r.Type, r.Price, r.TriggerPrice = venue.StopOrder, "3210", "3200"
+		}))
+		require.NoError(t, err)
+		o = f.exchange[1]["action"].(map[string]any)["orders"].([]any)[0].(map[string]any)
+		require.Equal(t, "3210", o["p"])
+		require.Equal(t, map[string]any{"trigger": map[string]any{"isMarket": false, "triggerPx": "3200", "tpsl": "sl"}}, o["t"])
+	})
+
+	t.Run("modify replaces an open order in place", func(t *testing.T) {
+		c, f := newRESTClient(t)
+		ctx := context.Background()
+		_, err := c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7"})
+		require.ErrorIs(t, err, venue.ErrInvalidOrder)
+		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "999", Price: "3150"})
+		require.ErrorIs(t, err, venue.ErrNotFound)
+		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7", TriggerPrice: "3150"})
+		require.ErrorIs(t, err, venue.ErrInvalidOrder)
+		require.Empty(t, f.exchange)
+
+		res, err := c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7", Price: "3150"})
+		require.NoError(t, err)
+		require.Equal(t, "92", res.OrderID)
+		require.Equal(t, map[string]any{"type": "batchModify", "modifies": []any{map[string]any{"oid": float64(7), "order": map[string]any{
+			"a": float64(1), "b": false, "p": "3150", "s": "0.3", "r": false, "t": map[string]any{"limit": map[string]any{"tif": "Gtc"}},
+		}}}}, f.exchange[0]["action"])
+
+		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "xyz:TSLA", OrderID: "91", TriggerPrice: "330"})
+		require.NoError(t, err)
+		o := f.exchange[1]["action"].(map[string]any)["modifies"].([]any)[0].(map[string]any)["order"].(map[string]any)
+		require.Equal(t, float64(110000), o["a"])
+		require.Equal(t, map[string]any{"trigger": map[string]any{"isMarket": true, "triggerPx": "330", "tpsl": "sl"}}, o["t"])
 	})
 
 	t.Run("quote exact and deep book", func(t *testing.T) {
@@ -1024,7 +1116,8 @@ func TestTickersShareOneSnapshot(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	assert.Equal(t, 1, f.infoCalls["metaAndAssetCtxs"])
+	assert.Equal(t, 2, f.infoCalls["metaAndAssetCtxs"], "the first dex and the one builder dex")
+	assert.Equal(t, 1, f.infoCalls["perpDexs"])
 	assert.Equal(t, 1, f.infoCalls["spotMetaAndAssetCtxs"])
 	assert.Equal(t, 3, f.infoCalls["l2Book"])
 }

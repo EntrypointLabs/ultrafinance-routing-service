@@ -16,10 +16,11 @@ Venue `jupiter_pm`, package `pkg/jupiterpm`. Jupiter's binary YES/NO prediction 
 | `POST /orders` | build a buy or a sell transaction (also used by quotes, without sending) | https://developers.jup.ag/docs/api-reference/prediction/create-order.md |
 | `GET /positions?ownerPubkey&marketId&isYes` | account positions; the position a sell names | https://developers.jup.ag/docs/api-reference/prediction/get-positions.md |
 | `GET /orders?ownerPubkey` | open orders (status `pending`) | https://developers.jup.ag/docs/api-reference/prediction/get-orders.md |
+| `POST /positions/{positionPubkey}/claim` | claim a resolved winning position's payout | https://developers.jup.ag/docs/openapi-spec/prediction/prediction.yaml |
 
 Overview, fees and fractional contracts: https://developers.jup.ag/docs/prediction/index.md. Trading flow: https://developers.jup.ag/docs/prediction/trading-lifecycle.md, https://developers.jup.ag/docs/prediction/open-positions.md, https://developers.jup.ag/docs/prediction/manage-positions.md. OpenAPI spec: https://developers.jup.ag/docs/openapi-spec/prediction/prediction.yaml (its YAML 1.1 parse turns the order book keys `yes`/`no` into `true`/`false`; the live API answers `yes`, `no`, `yes_dollars`, `no_dollars`).
 
-Not used: `POST /execute` (we send through our own RPC, as Jupiter allows), `DELETE /positions/{positionPubkey}` (a sell of the whole position; `POST /orders` with `isBuy: false` sells any size), claims, history, profiles, leaderboards, Jupiter Forecast (`provider=bisonfi`, which executes through `/execute` as an atomic swap).
+Not used: `POST /execute` (we send through our own RPC, as Jupiter allows), `DELETE /positions/{positionPubkey}` (a sell of the whole position; `POST /orders` with `isBuy: false` sells any size), `GET /history` (the wallet service books fills from it; see below), profiles, leaderboards, Jupiter Forecast (`provider=bisonfi`, which executes through `/execute` as an atomic swap).
 
 ### Shape
 
@@ -37,7 +38,9 @@ Not used: `POST /execute` (we send through our own RPC, as Jupiter allows), `DEL
 - Policy: only the prediction program, compute budget and associated token programs; only the user and `JUPITER_PM_AUTHORITY` as signers; on a buy the user's USDC may fall by at most the order size; on a sell no token account of the user may shrink. Compute unit price and SOL spend are capped.
 - The transaction only creates an order account; Jupiter's keepers fill it later. A confirmed order is reported `open` with `orderId` = the order account and `txId` = the signature; it shows in open orders until filled.
 - Region: Jupiter refuses buys from US, South Korean and Australian IPs (`unsupported_region`), so the server's region matters; production runs in the UK.
-- Cancels are unsupported: the docs mention cancelling pending orders but document no endpoint.
+- Cancels are unsupported (501): the docs mention cancelling pending orders, but the OpenAPI spec (checked 2026-12-09) has no cancel route; its only order routes are `GET`/`POST /orders`, `GET /orders/{orderPubkey}` and `GET /orders/status/{orderPubkey}`.
+- Claims: `POST /v1/jupiter_pm/accounts/{account}/claim` with the outcome `symbol` pays out a winning position. Only a position `GET /positions` marks `claimable` is claimed; an already claimed or not yet claimable one answers 422 and one not held 404, before Jupiter is asked. The reply must name the same position and owner; the Policy is the order Policy with no balance allowed to fall, and the wallet gets it as a sell of the outcome with no USDC spent. `orderId` is the position account and `filled` the contracts paid out at 1 USDC each.
+- Order history and fills are the fills the wallet service booked from Jupiter's `GET /history` (see "Booked fills").
 - Every write goes through the existing per-caller Idempotency-Key store on the `/v1/{venue}` write routes; nothing venue-specific was needed.
 
 ### Addresses read from mainnet, not from the docs
@@ -72,7 +75,7 @@ The old order proxy `aggregator-api-proxy.world-xyz.workers.dev` answers 404 on 
 
 - Market list, market, ticker and order book work through the public proxy. Account state works too: the CASH balance and positions are read from Solana, and only outcome tokens of markets in the active catalog are shown.
 - Quote and place order fail with `venue.ErrNotConfigured` (503 `not_configured`) before any request. A 401 or 403 from World is reported the same way, because both mean the key is missing or refused.
-- Cancels, open-order history, fills, trades and candles are unsupported (501). World orders fill at once and have nothing to cancel.
+- Cancels, trades and candles are unsupported (501). World orders fill at once and have nothing to cancel. Order history and fills are the fills the wallet service booked (see "Booked fills"). World pays winners itself (its operator redeems winning tokens for CASH), so there is no claim route.
 
 ### Shape
 
@@ -185,6 +188,19 @@ Program ids, PDA seeds, discriminators and instruction layouts (`program.go`, `o
 ## Hyperliquid
 
 Venue `hyperliquid`, package `pkg/hyperliquid`. Markets (cached), prices, candles, order books and accounts come from the info API; orders are placed, changed and cancelled through the exchange API. Every action is packed with msgpack and signed by the wallet service with the customer's own wallet; this service holds no keys. Orders carry the business's builder fee when the wallet names one. Reads fail over across the configured hosts; a write fails over only when it never reached the previous host.
+
+- Leverage: an order's `leverage` (a whole number up to the market's maximum) is applied with `updateLeverage` before the order, keeping the account's cross or isolated mode on that market (`activeAssetData`); a market that only trades isolated is always set isolated. Nothing is sent when the account already has that leverage, so a retried order sets it once. If setting it has an unknown outcome the order is not sent and the call answers 502. Leverage on a spot market answers 501.
+- Stop orders: `type: stop` with `triggerPrice` is a trigger order (`tpsl: sl`, grouping `na`): with `price` a stop limit at that price, without one a stop market whose limit is the trigger moved by the slippage cap. `reduceOnly` is passed through.
+- Modify: `PATCH /v1/hyperliquid/orders` replaces an open order with `batchModify` (one entry, because `modify` answers no status). The new order is the open one (from `frontendOpenOrders` on the market's dex) with the requested price, size or trigger price; a stop market whose trigger moves gets its limit moved with it. The wallet refuses a change that grows the order or moves it to another market or side while a builder fee is due, because a modify carries no builder.
+- Builder-deployed perps (HIP-3): `perpDexs` names every dex; each one's markets and live figures come from `metaAndAssetCtxs` with `dex`, cached for `HYPERLIQUID_BUILDER_DEX_TTL` (default 5s, as each call weighs 20 of the 1200 per minute). Their symbol is Hyperliquid's coin (`xyz:TSLA`), the asset id is `100000 + dex index * 10000 + index in its universe`, the quote is the dex's collateral token, and `extra` carries `dex`, `assetClass` (from `perpCategories`, lowercased, e.g. `stocks`, `commodities`, `fx`) and `marginMode: isolated` when the market trades isolated only. Account state and open orders read `clearinghouseState` and `frontendOpenOrders` once per dex; fills and history already include them.
+
+## Booked fills
+
+Jupiter, World and `jupiter_pm` keep no per-account history the API can read, so their order history and fills come from the wallet service's `GET /internal/v1/venue-fills?venue&account&limit` (`wallet:read`), the fills it books when their trades settle. The clients embed `venue.Recorded`, which reads them through `venue.FillSource` (`pkg/wallet`) and shows each fill as a filled market order. Without a wallet service they answer 503 `not_configured`. The REST routes and the stream's `orders` and `fills` channels use the same path.
+
+## Capabilities
+
+`GET /v1/venues` returns `capabilities` next to the names: each venue client that implements `venue.Describer` reports the order types, time in force values and actions it takes (leverage, attached take profit and stop loss, reduce only, modify, cancel, cancel all, open orders, history, fills, collateral, claim). Frontends offer only those.
 
 ## Routed orders
 

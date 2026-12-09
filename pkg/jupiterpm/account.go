@@ -59,6 +59,7 @@ type position struct {
 	MarkPriceUsd   venue.Num `json:"markPriceUsd"`
 	PnlUsd         venue.Num `json:"pnlUsd"`
 	Claimed        bool      `json:"claimed"`
+	Claimable      bool      `json:"claimable"`
 }
 
 // symbol returns the trading symbol of the outcome this position holds.
@@ -126,6 +127,7 @@ func (c *Client) AccountState(ctx context.Context, account string) (venue.Accoun
 			EntryPrice:    price(p.AvgPriceUsd),
 			MarkPrice:     price(p.MarkPriceUsd),
 			UnrealizedPnl: micro(p.PnlUsd),
+			Claimable:     p.Claimable,
 		})
 	}
 	return st, nil
@@ -190,14 +192,4 @@ func (c *Client) OpenOrders(ctx context.Context, account string) ([]venue.Order,
 		}
 	}
 	return out, nil
-}
-
-// OrderHistory is not supported because Jupiter closes an order's account once it is done.
-func (c *Client) OrderHistory(ctx context.Context, account string, limit int) ([]venue.Order, error) {
-	return nil, venue.ErrUnsupported
-}
-
-// Fills is not supported by Jupiter prediction markets.
-func (c *Client) Fills(ctx context.Context, account string, limit int) ([]venue.Fill, error) {
-	return nil, venue.ErrUnsupported
 }

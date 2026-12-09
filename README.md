@@ -34,7 +34,7 @@ The running service serves the API reference at `/docs` and the spec at `/docs/o
 | GET | `/docs` | public | API reference (Scalar UI); limited per client IP like `/healthz` |
 | GET | `/docs/openapi.json` | public | generated API spec |
 | GET | `/.well-known/jwks.json` | public | public keys of this service's own service tokens; only when `AUTH_SIGNING_KEY` is set; limited per client IP |
-| GET | `/v1/venues` | token | configured venues. "token" is a JWT or an API key; see [API keys](#api-keys) for the permission each route needs |
+| GET | `/v1/venues` | token | configured venues and each one's `capabilities` (order types, time in force, actions). "token" is a JWT or an API key; see [API keys](#api-keys) for the permission each route needs |
 | GET | `/v1/ws` | token (header, or first frame for API keys) | WebSocket stream of market and account data; see [WebSocket](#websocket) |
 | GET | `/v1/{venue}/markets?limit=&cursor=` | token (any user or service token, read scope is enough) | sorted by symbol; whole list without `limit`, else pages of 1-1000 with `X-Next-Cursor`; see [Market listing](#market-listing) |
 | GET | `/v1/{venue}/markets/{symbol}` | token | |
@@ -49,6 +49,8 @@ The running service serves the API reference at `/docs` and the spec at `/docs/o
 | POST | `/v1/{venue}/quote` | token + body `account` | body: `PlaceOrderRequest`; read-only, no `Idempotency-Key` |
 | POST | `/v1/{venue}/orders` | token + body `account` | body: `PlaceOrderRequest` |
 | DELETE | `/v1/{venue}/orders` | token + body `account` | body: `CancelOrderRequest` |
+| PATCH | `/v1/{venue}/orders` | token + body `account` | body: `ModifyOrderRequest`; Hyperliquid only, else 501 |
+| POST | `/v1/{venue}/accounts/{account}/claim` | token + account | body: `{"symbol"}`; pays out a resolved winning position; `jupiter_pm` only, else 501 |
 | DELETE | `/v1/{venue}/accounts/{account}/orders?symbol=` | token + account | cancel all, optionally for one symbol |
 | GET | `/v1/route/instruments` | token | instruments more than one venue trades as the same product; see [Routed orders](#routed-orders) |
 | POST | `/v1/route/quote` | token + body `accounts` | prices the order on every eligible venue at once and names the best; no `Idempotency-Key` |
@@ -78,7 +80,7 @@ A business's API key works in place of a JWT: `Authorization: Bearer uf_sk_live_
 | --- | --- |
 | `GET /v1/venues`, `GET /v1/{venue}/markets*` | `markets:read` |
 | `GET /v1/{venue}/accounts/*`, `POST /v1/{venue}/quote` | `trading:read` |
-| orders, cancels, `register`, `deposit`, `withdraw` | `trading:write`; test keys are refused with `403 test_key_read_only` |
+| orders, modifies, cancels, `register`, `deposit`, `withdraw`, `claim` | `trading:write`; test keys are refused with `403 test_key_read_only` |
 
 A publishable key keeps only the read permissions it may hold (`markets:read`). A key acts only on wallets of its own business's customers: the account is checked with `GET {WALLET_URL}/internal/v1/apps/{app_id}/accounts/{account}`, cached 60 seconds for yes and 10 seconds for no; any other account returns `403 forbidden` before the venue is called. The rate limit and `Idempotency-Key` principal of a key is `apikey|<app_id>`, so all keys of one app share one allowance and one key space.
 
@@ -95,7 +97,7 @@ A publishable key keeps only the read permissions it may hold (`markets:read`). 
 
 Each principal (token issuer and subject, or `apikey|<app_id>` for an API key) gets `RATE_LIMIT_RPS` requests per second with bursts up to `RATE_LIMIT_BURST`; `/healthz` and `/docs` are limited per client IP. Over the limit the response is `429` with `Retry-After`. Limits are counted on the business Redis so every replica shares one allowance; while Redis is down they are counted in the `limit_counter` table in routing's own Postgres database instead, `/healthz` answers `{"status":"degraded"}` and an error is logged about once a minute. If Postgres is down too the request gets `503`; a limit is never skipped. The client IP is the TCP peer unless `TRUSTED_PROXIES` lists the proxies whose forwarded-for headers may be trusted.
 
-Numeric fields (`size`, `price`, `leverage`, `slippage`, `takeProfit`, `stopLoss`) must be plain positive decimals matching `^\d{1,20}(\.\d{1,18})?$`; exponents, signs, fractions and longer values are rejected with `400`.
+Numeric fields (`size`, `price`, `triggerPrice`, `leverage`, `slippage`, `takeProfit`, `stopLoss`) must be plain positive decimals matching `^\d{1,20}(\.\d{1,18})?$`; exponents, signs, fractions and longer values are rejected with `400`.
 
 On World, `size` means different things by side: for a buy it is the amount of cash to spend, for a sell it is the number of outcome shares to sell. The signed transaction is simulated first and refused unless the user receives at least the quoted output less slippage and spends no more than `size` of the input mint. A confirmed World order returns `status: filled` with `filled` and `filledAvg` empty, because only the minimum output is guaranteed; read the actual amounts from the account balances. World orders are signed by the user and handed to World's Lander, which adds World's co-signature and sends them; we confirm them on our own RPC. The catalog lists World's active markets, each carrying `extra.eventTicker` and, when World's event list gives one, `extra.eventTitle`.
 
@@ -103,9 +105,9 @@ On Jupiter, the catalog mirrors what Jupiter offers: every token Jupiter's Token
 
 Swaps go through Jupiter's Swap V2 router path by default (`JUPITER_SWAP_API=v2`): one `GET /swap/v2/build` call quotes the swap and returns its raw instructions, lookup tables and blockhash, and the routing service assembles the transaction itself, signs it through the wallet service and sends it through its own Solana RPC, so Jupiter never lands or holds anything. Every returned instruction must call an allowed program with the user as the only signer, a tip or any compute budget instruction other than one compute unit price is refused, the price is capped at `JUPITER_MAX_COMPUTE_UNIT_PRICE`, the compute unit limit is 1.2 times what a dry run of the swap uses, and the price is capped again so the priority fee stays within `JUPITER_MAX_PRIORITY_FEE_LAMPORTS`. The Meta-Aggregator path (`/order` and `/execute`) is not used because Jupiter lands those transactions itself and pays integrators only through its referral program. The fee model is unchanged: `platformFeeBps` with `feeAccount`, the USDC account of `JUPITER_FEE_OWNER`. `JUPITER_SWAP_API=v1` switches back to the deprecated Swap V1 (`/swap/v1/quote` and `/swap/v1/swap`); it is a short-lived fallback to be removed once V2 has run cleanly on mainnet. Both paths run the same quote, price, fee, route instruction and Policy checks.
 
-On Jupiter prediction markets (`jupiter_pm`), markets have World's shape: each binary market is a `<marketId>:YES` and a `<marketId>:NO` outcome priced in USDC, with `extra.eventId`, `extra.eventTitle` and `extra.marketTitle` to group questions under events. `GET /markets` lists the `JUPITER_PM_MAX_CATALOG_EVENTS` busiest Polymarket events; any other market is still readable and tradable by symbol. A buy `size` is USDC to deposit (Jupiter's minimum is $5), a sell `size` is contracts sold from the account's position; only market orders. Quotes need `account`, because Jupiter builds the order to price it. The transaction only opens an order account that Jupiter's keepers fill later, so a confirmed order returns `status: open` with `orderId` set to the order account, and it shows in open orders until filled. Cancels, order history, fills, trades and candles return `501`. Endpoints, checks and the on-chain addresses are in `docs/IMPLEMENTATION.md`.
+On Jupiter prediction markets (`jupiter_pm`), markets have World's shape: each binary market is a `<marketId>:YES` and a `<marketId>:NO` outcome priced in USDC, with `extra.eventId`, `extra.eventTitle` and `extra.marketTitle` to group questions under events. `GET /markets` lists the `JUPITER_PM_MAX_CATALOG_EVENTS` busiest Polymarket events; any other market is still readable and tradable by symbol. A buy `size` is USDC to deposit (Jupiter's minimum is $5), a sell `size` is contracts sold from the account's position; only market orders. Quotes need `account`, because Jupiter builds the order to price it. The transaction only opens an order account that Jupiter's keepers fill later, so a confirmed order returns `status: open` with `orderId` set to the order account, and it shows in open orders until filled. `POST /accounts/{account}/claim` pays out a winning position once its market resolves. Cancels, trades and candles return `501` (Jupiter's API has no cancel). Order history and fills are the fills the wallet service booked. Endpoints, checks and the on-chain addresses are in `docs/IMPLEMENTATION.md`.
 
-On Hyperliquid, `leverage` on an order is rejected with `400`; set leverage on the account separately before placing the order.
+On Hyperliquid, `leverage` on an order (a whole number up to the market's maximum) is set on the account's position in that market first, keeping cross or isolated margin; nothing extra is sent when it already matches. `type: stop` with `triggerPrice` places a stop (a stop limit with `price`, a stop market without), and `PATCH /orders` changes an open order's price, size or trigger price in place. Builder-deployed perps such as `xyz:TSLA` are listed and traded by that symbol.
 
 ### Market listing
 
@@ -484,6 +486,7 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | `HYPERLIQUID_TESTNET_HOSTS` | `api.hyperliquid-testnet.xyz` | comma-separated hosts treated as testnet |
 | `HYPERLIQUID_MAX_SLIPPAGE` | `0.03` |  |
 | `HYPERLIQUID_UNIVERSE_TTL` | `60s` |  |
+| `HYPERLIQUID_BUILDER_DEX_TTL` | `5s` | How long builder-deployed perp markets and their figures are cached |
 | `HYPERLIQUID_MAX_RESPONSE_BYTES` | `33554432` |  |
 | `HYPERLIQUID_DEFAULT_CANDLE_INTERVAL` | `1m` | used when a candle request has no interval |
 | `HYPERLIQUID_CANDLE_LOOKBACK` | `24h` | used when a candle request has no start time |

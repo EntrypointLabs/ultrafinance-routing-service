@@ -119,8 +119,8 @@ func migrateDatabase(cfg config.Config, log *zap.Logger) (err error) {
 	return nil
 }
 
-// venueClients builds the World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction market clients by name, giving Jupiter Hyperliquid's mid prices as its second price source.
-func venueClients(cfg config.Config, h venue.HTTP, sol func(venue.Name) *solana.Client, trades signer.Hyperliquid, fees signer.SpotFeeSource, log *zap.Logger) (map[venue.Name]venue.Client, *jupiter.Client, error) {
+// venueClients builds the World, Phoenix, Hyperliquid, Jupiter and Jupiter prediction market clients by name, giving Jupiter Hyperliquid's mid prices as its second price source and the three Solana swap venues the wallet's booked fills.
+func venueClients(cfg config.Config, h venue.HTTP, sol func(venue.Name) *solana.Client, trades signer.Hyperliquid, fees signer.SpotFeeSource, fills venue.FillSource, log *zap.Logger) (map[venue.Name]venue.Client, *jupiter.Client, error) {
 	worldClient, err := world.New(cfg.World, h, sol(venue.World), log)
 	if err != nil {
 		return nil, nil, err
@@ -144,6 +144,7 @@ func venueClients(cfg config.Config, h venue.HTTP, sol func(venue.Name) *solana.
 	if err != nil {
 		return nil, nil, err
 	}
+	worldClient.Recorded.Source, jupiterClient.Recorded.Source, jupiterPMClient.Recorded.Source = fills, fills, fills
 	clients := map[venue.Name]venue.Client{}
 	for _, c := range []venue.Client{worldClient, phoenixClient, hyperliquidClient, jupiterClient, jupiterPMClient} {
 		clients[c.Name()] = c
@@ -230,15 +231,16 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 	}
 	var trades signer.Hyperliquid = signer.Unconfigured{}
 	var fees signer.SpotFeeSource
+	var fills venue.FillSource
 	solanaSigner := func(venue.Name) signer.Solana { return signer.Unconfigured{} }
 	if wallets != nil {
-		trades, fees, solanaSigner = wallets, wallets, wallets.Solana
+		trades, fees, fills, solanaSigner = wallets, wallets, wallets, wallets.Solana
 	}
 	sol := func(v venue.Name) *solana.Client {
 		return solana.New(cfg.Server.Solana, rpcURL, rpcClient, solanaSigner(v))
 	}
 
-	clients, jupiterClient, err := venueClients(cfg, h, sol, trades, fees, log)
+	clients, jupiterClient, err := venueClients(cfg, h, sol, trades, fees, fills, log)
 	if err != nil {
 		return err
 	}

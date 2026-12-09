@@ -37,10 +37,11 @@ const (
 // OrderType says whether an order has a set price or takes the current market price.
 type OrderType string
 
-// These are the supported order types: limit and market.
+// These are the supported order types: limit, market, and stop, which waits for its trigger price before it trades.
 const (
 	LimitOrder  OrderType = "limit"
 	MarketOrder OrderType = "market"
+	StopOrder   OrderType = "stop"
 )
 
 // TimeInForce says how long an order stays open before it is cancelled.
@@ -203,7 +204,7 @@ type Ticker struct {
 	Time         time.Time `json:"time"`
 }
 
-// Position is an account's current holding in a market.
+// Position is an account's current holding in a market; Claimable marks a resolved prediction position whose payout can be claimed.
 type Position struct {
 	Venue            Name   `json:"venue"`
 	Symbol           string `json:"symbol"`
@@ -215,6 +216,7 @@ type Position struct {
 	Leverage         string `json:"leverage,omitempty"`
 	UnrealizedPnl    string `json:"unrealizedPnl,omitempty"`
 	Margin           string `json:"margin,omitempty"`
+	Claimable        bool   `json:"claimable,omitempty"`
 }
 
 // Balance is how much of one asset an account holds and can use.
@@ -238,19 +240,20 @@ type AccountState struct {
 
 // Order is an order on a venue and its current status.
 type Order struct {
-	Venue      Name        `json:"venue"`
-	Symbol     string      `json:"symbol"`
-	OrderID    string      `json:"orderId"`
-	ClientID   string      `json:"clientId,omitempty"`
-	Side       Side        `json:"side"`
-	Type       OrderType   `json:"type"`
-	Price      string      `json:"price,omitempty"`
-	Size       string      `json:"size"`
-	Filled     string      `json:"filled,omitempty"`
-	Status     string      `json:"status"`
-	ReduceOnly bool        `json:"reduceOnly,omitempty"`
-	TIF        TimeInForce `json:"tif,omitempty"`
-	Time       time.Time   `json:"time"`
+	Venue        Name        `json:"venue"`
+	Symbol       string      `json:"symbol"`
+	OrderID      string      `json:"orderId"`
+	ClientID     string      `json:"clientId,omitempty"`
+	Side         Side        `json:"side"`
+	Type         OrderType   `json:"type"`
+	Price        string      `json:"price,omitempty"`
+	Size         string      `json:"size"`
+	Filled       string      `json:"filled,omitempty"`
+	Status       string      `json:"status"`
+	ReduceOnly   bool        `json:"reduceOnly,omitempty"`
+	TIF          TimeInForce `json:"tif,omitempty"`
+	TriggerPrice string      `json:"triggerPrice,omitempty"`
+	Time         time.Time   `json:"time"`
 }
 
 // Fill is one completed trade that filled part or all of an order.
@@ -268,19 +271,20 @@ type Fill struct {
 
 // PlaceOrderRequest describes an order to place or price.
 type PlaceOrderRequest struct {
-	Account    string      `json:"account"`
-	Symbol     string      `json:"symbol"`
-	Side       Side        `json:"side"`
-	Type       OrderType   `json:"type"`
-	Size       string      `json:"size"`
-	Price      string      `json:"price,omitempty"`
-	ReduceOnly bool        `json:"reduceOnly,omitempty"`
-	TIF        TimeInForce `json:"tif,omitempty"`
-	Leverage   string      `json:"leverage,omitempty"`
-	Slippage   string      `json:"slippage,omitempty"`
-	TakeProfit string      `json:"takeProfit,omitempty"`
-	StopLoss   string      `json:"stopLoss,omitempty"`
-	ClientID   string      `json:"clientId,omitempty"`
+	Account      string      `json:"account"`
+	Symbol       string      `json:"symbol"`
+	Side         Side        `json:"side"`
+	Type         OrderType   `json:"type"`
+	Size         string      `json:"size"`
+	Price        string      `json:"price,omitempty"`
+	TriggerPrice string      `json:"triggerPrice,omitempty"`
+	ReduceOnly   bool        `json:"reduceOnly,omitempty"`
+	TIF          TimeInForce `json:"tif,omitempty"`
+	Leverage     string      `json:"leverage,omitempty"`
+	Slippage     string      `json:"slippage,omitempty"`
+	TakeProfit   string      `json:"takeProfit,omitempty"`
+	StopLoss     string      `json:"stopLoss,omitempty"`
+	ClientID     string      `json:"clientId,omitempty"`
 }
 
 // SwapSpend is the USD a spot or prediction swap spends: a buy's size is the USDC it pays, and a sell spends nothing.
@@ -297,6 +301,33 @@ type CancelOrderRequest struct {
 	Symbol   string `json:"symbol"`
 	OrderID  string `json:"orderId,omitempty"`
 	ClientID string `json:"clientId,omitempty"`
+}
+
+// ModifyOrderRequest names an open order and the new price, size or trigger price it should have; a field left empty keeps the order's own value.
+type ModifyOrderRequest struct {
+	Account      string `json:"account"`
+	Symbol       string `json:"symbol"`
+	OrderID      string `json:"orderId,omitempty"`
+	ClientID     string `json:"clientId,omitempty"`
+	Price        string `json:"price,omitempty"`
+	Size         string `json:"size,omitempty"`
+	TriggerPrice string `json:"triggerPrice,omitempty"`
+}
+
+// Modifier is a venue that changes an open order in place, as one action at the venue.
+type Modifier interface {
+	ModifyOrder(ctx context.Context, req ModifyOrderRequest) (OrderResult, error)
+}
+
+// ClaimRequest names the resolved prediction position whose payout an account claims, by its outcome symbol.
+type ClaimRequest struct {
+	Account string `json:"account"`
+	Symbol  string `json:"symbol"`
+}
+
+// Claimer is a prediction venue that pays out a winning position once its market has resolved.
+type Claimer interface {
+	Claim(ctx context.Context, req ClaimRequest) (OrderResult, error)
 }
 
 // OrderResult reports what happened after placing or cancelling an order.

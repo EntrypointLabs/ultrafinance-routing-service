@@ -33,6 +33,8 @@ type Client struct {
 	universeAt time.Time
 	snap       *snapshot
 	snapAt     time.Time
+	builders   *builders
+	buildersAt time.Time
 	snaps      singleflight.Group
 	lastNonce  atomic.Int64
 }
@@ -68,3 +70,20 @@ func (c *Client) Name() venue.Name { return venue.Hyperliquid }
 
 // This line makes the build fail if Client stops meeting the shared venue client contract.
 var _ venue.Client = (*Client)(nil)
+
+// Capabilities says Hyperliquid takes limit, market and stop orders with leverage and attached take profit and stop loss, changes and cancels them, and keeps its own history.
+func (c *Client) Capabilities() venue.Capabilities {
+	return venue.Capabilities{
+		OrderTypes:         []venue.OrderType{venue.LimitOrder, venue.MarketOrder, venue.StopOrder},
+		TimeInForce:        []venue.TimeInForce{venue.GTC, venue.IOC, venue.ALO},
+		Leverage:           true,
+		TakeProfitStopLoss: true,
+		ReduceOnly:         true,
+		ModifyOrder:        true,
+		CancelOrder:        true,
+		CancelAll:          true,
+		OpenOrders:         true,
+		OrderHistory:       true,
+		Fills:              true,
+	}
+}

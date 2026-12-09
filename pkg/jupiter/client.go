@@ -49,8 +49,9 @@ type MidSource interface {
 	Mid(ctx context.Context, symbol string) (*big.Rat, error)
 }
 
-// Client talks to the Jupiter API and the Solana network, charging each account's spot fee when it has one.
+// Client talks to the Jupiter API and the Solana network, charging each account's spot fee when it has one and reading fills the platform booked.
 type Client struct {
+	venue.Recorded
 	cfg         Config
 	jup         venue.Endpoint
 	api         swapAPI
@@ -74,7 +75,7 @@ func New(cfg Config, h venue.HTTP, sol *solana.Client, fees signer.SpotFeeSource
 	if mids == nil {
 		return nil, errors.New("jupiter: a mid price source is required to check quotes against a second price")
 	}
-	c := &Client{cfg: cfg, fees: fees, mids: mids, log: log.With(zap.String("venue", string(venue.Jupiter))), now: time.Now}
+	c := &Client{Recorded: venue.Recorded{Venue: venue.Jupiter}, cfg: cfg, fees: fees, mids: mids, log: log.With(zap.String("venue", string(venue.Jupiter))), now: time.Now}
 	c.api = newSwapAPI(c, cfg.SwapAPI)
 	if cfg.SwapAPI == SwapAPIV1 {
 		c.log.Warn("jupiter swap api v1 is deprecated and kept only as a fallback; set JUPITER_SWAP_API=v2")
@@ -116,3 +117,6 @@ func (c *Client) Name() venue.Name { return venue.Jupiter }
 
 // This line stops the build if Client no longer matches the venue client interface.
 var _ venue.Client = (*Client)(nil)
+
+// Capabilities says Jupiter takes market swaps only and serves the fills the platform booked.
+func (c *Client) Capabilities() venue.Capabilities { return venue.SwapCapabilities() }

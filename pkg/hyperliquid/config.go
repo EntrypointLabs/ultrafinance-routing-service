@@ -11,7 +11,7 @@ import (
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/venue"
 )
 
-// Config holds the Hyperliquid addresses, network host lists, price slippage cap, cache time and chart defaults.
+// Config holds the Hyperliquid addresses, network host lists, price slippage cap, cache times and chart defaults.
 type Config struct {
 	APIURL           string        `env:"HYPERLIQUID_API_URL"`
 	APIFallbackURLs  []string      `env:"HYPERLIQUID_API_FALLBACK_URLS" envSeparator:"," envDefault:"https://api.hyperliquid.xyz"`
@@ -19,6 +19,7 @@ type Config struct {
 	TestnetHosts     []string      `env:"HYPERLIQUID_TESTNET_HOSTS" envSeparator:"," envDefault:"api.hyperliquid-testnet.xyz"`
 	MaxSlippage      float64       `env:"HYPERLIQUID_MAX_SLIPPAGE" envDefault:"0.03"`
 	UniverseTTL      time.Duration `env:"HYPERLIQUID_UNIVERSE_TTL" envDefault:"60s"`
+	BuilderDexTTL    time.Duration `env:"HYPERLIQUID_BUILDER_DEX_TTL" envDefault:"5s"`
 	MaxResponseBytes int           `env:"HYPERLIQUID_MAX_RESPONSE_BYTES" envDefault:"33554432"`
 	CandleInterval   string        `env:"HYPERLIQUID_DEFAULT_CANDLE_INTERVAL" envDefault:"1m"`
 	CandleLookback   time.Duration `env:"HYPERLIQUID_CANDLE_LOOKBACK" envDefault:"24h"`
@@ -33,8 +34,8 @@ func (c Config) Validate() error {
 	if c.MaxSlippage <= 0 || c.MaxSlippage >= 1 {
 		errs = append(errs, fmt.Errorf("%w: hyperliquid max slippage must be in (0,1)", venue.ErrNotConfigured))
 	}
-	if c.UniverseTTL < 0 {
-		errs = append(errs, fmt.Errorf("%w: hyperliquid universe ttl must not be negative", venue.ErrNotConfigured))
+	if c.UniverseTTL < 0 || c.BuilderDexTTL < 0 {
+		errs = append(errs, fmt.Errorf("%w: hyperliquid universe and builder dex ttls must not be negative", venue.ErrNotConfigured))
 	}
 	if c.MaxResponseBytes <= 0 || c.CandleLookback <= 0 || c.CandleInterval == "" {
 		errs = append(errs, fmt.Errorf("%w: hyperliquid response limit, candle lookback and candle interval must be set", venue.ErrNotConfigured))

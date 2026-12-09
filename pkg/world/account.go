@@ -122,13 +122,3 @@ func (c *Client) keyedPositions(ctx context.Context, account string) ([]venue.Po
 func (c *Client) OpenOrders(ctx context.Context, account string) ([]venue.Order, error) {
 	return []venue.Order{}, nil
 }
-
-// OrderHistory is not supported by World and always returns an unsupported error.
-func (c *Client) OrderHistory(ctx context.Context, account string, limit int) ([]venue.Order, error) {
-	return nil, venue.ErrUnsupported
-}
-
-// Fills is not supported by World and always returns an unsupported error.
-func (c *Client) Fills(ctx context.Context, account string, limit int) ([]venue.Fill, error) {
-	return nil, venue.ErrUnsupported
-}

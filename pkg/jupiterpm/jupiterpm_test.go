@@ -44,6 +44,7 @@ type fakePM struct {
 	keys          []string
 	eventQueries  []string
 	positionQuery string
+	claimOwner    string
 }
 
 // openMarket builds a market reply for an open market with the given YES and NO prices in micro USD.
@@ -104,6 +105,13 @@ func (f *fakePM) handler() http.Handler {
 	mux.HandleFunc("GET /positions", func(w http.ResponseWriter, r *http.Request) {
 		f.positionQuery = r.URL.RawQuery
 		writeJSON(w, http.StatusOK, map[string]any{"data": f.positions, "pagination": map[string]any{"start": 0, "end": 1, "hasNext": f.morePositions}})
+	})
+	mux.HandleFunc("POST /positions/{pk}/claim", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		require.NoError(f.t, json.NewDecoder(r.Body).Decode(&body))
+		f.claimOwner = body["ownerPubkey"]
+		writeJSON(w, http.StatusOK, map[string]any{"transaction": f.tx, "txMeta": map[string]any{"blockhash": "h", "lastValidBlockHeight": 77},
+			"position": map[string]any{"positionPubkey": r.PathValue("pk"), "ownerPubkey": body["ownerPubkey"], "contractsMicro": "3000000", "payoutAmountUsd": "3000000"}})
 	})
 	mux.HandleFunc("GET /orders", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"data": f.orders, "pagination": map[string]any{"hasNext": false}})
@@ -574,7 +582,7 @@ func testAccountState(t *testing.T) {
 	e := newEnv(t)
 	e.sol.balances = []solana.TokenBalance{{Mint: jupiter.USDCMint, Amount: "12500000"}, {Mint: "other", Amount: "1"}}
 	e.f.positions = []any{
-		map[string]any{"pubkey": "P1", "marketId": "POLY-1", "isYes": true, "contractsMicro": "13590000", "avgPriceUsd": "419999", "markPriceUsd": "750000", "pnlUsd": "-1250000"},
+		map[string]any{"pubkey": "P1", "marketId": "POLY-1", "isYes": true, "contractsMicro": "13590000", "avgPriceUsd": "419999", "markPriceUsd": "750000", "pnlUsd": "-1250000", "claimable": true},
 		map[string]any{"pubkey": "P2", "marketId": "POLY-3", "isYes": false, "contractsMicro": "5000000", "claimed": true},
 		map[string]any{"pubkey": "P3", "marketId": "POLY-3", "isYes": true, "contractsMicro": "0"},
 	}
@@ -582,7 +590,7 @@ func testAccountState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, solana.TokenProgram, e.sol.program)
 	assert.Equal(t, []venue.Balance{{Asset: "USDC", Total: "12.5", Available: "12.5"}}, st.Balances)
-	assert.Equal(t, []venue.Position{{Venue: venue.JupiterPM, Symbol: "POLY-1:YES", Side: venue.Buy, Size: "13.59", EntryPrice: "0.419999", MarkPrice: "0.75", UnrealizedPnl: "-1.25"}}, st.Positions)
+	assert.Equal(t, []venue.Position{{Venue: venue.JupiterPM, Symbol: "POLY-1:YES", Side: venue.Buy, Size: "13.59", EntryPrice: "0.419999", MarkPrice: "0.75", UnrealizedPnl: "-1.25", Claimable: true}}, st.Positions)
 	assert.Contains(t, e.f.positionQuery, "ownerPubkey="+e.user)
 
 	e.c.sol = nil
@@ -627,9 +635,9 @@ func TestUnsupported(t *testing.T) {
 	_, err = e.c.Candles(ctx, venue.CandleRequest{Symbol: "POLY-1:YES"})
 	require.ErrorIs(t, err, venue.ErrUnsupported)
 	_, err = e.c.OrderHistory(ctx, e.user, 10)
-	require.ErrorIs(t, err, venue.ErrUnsupported)
+	require.ErrorIs(t, err, venue.ErrNotConfigured)
 	_, err = e.c.Fills(ctx, e.user, 10)
-	require.ErrorIs(t, err, venue.ErrUnsupported)
+	require.ErrorIs(t, err, venue.ErrNotConfigured)
 	assert.Empty(t, e.f.keys)
 	assert.Equal(t, venue.JupiterPM, e.c.Name())
 }
@@ -666,4 +674,62 @@ func TestSpendUSD(t *testing.T) {
 	sell, err := c.SpendUSD(context.Background(), venue.PlaceOrderRequest{Side: venue.Sell, Size: "40"})
 	require.NoError(t, err)
 	require.Equal(t, "0", sell)
+}
+
+// fixedFills is a fill source that returns one booked fill and records what it was asked for.
+type fixedFills struct {
+	venue   venue.Name
+	account string
+}
+
+// RecordedFills records the venue and account and returns one filled buy.
+func (f *fixedFills) RecordedFills(_ context.Context, v venue.Name, account string, _ int) ([]venue.Fill, error) {
+	f.venue, f.account = v, account
+	return []venue.Fill{{Venue: v, Symbol: "POLY-1:YES", OrderID: "Ord1", TradeID: "t1", Side: venue.Buy, Price: "0.75", Size: "4", Fee: "0.01"}}, nil
+}
+
+// TestRecordedHistory checks fills and order history come from the fills the platform booked for this venue.
+func TestRecordedHistory(t *testing.T) {
+	e := newEnv(t)
+	src := &fixedFills{}
+	e.c.Recorded.Source = src
+	fills, err := e.c.Fills(context.Background(), e.user, 10)
+	require.NoError(t, err)
+	require.Len(t, fills, 1)
+	assert.Equal(t, venue.JupiterPM, src.venue)
+	assert.Equal(t, e.user, src.account)
+	hist, err := e.c.OrderHistory(context.Background(), e.user, 10)
+	require.NoError(t, err)
+	assert.Equal(t, venue.Order{Venue: venue.JupiterPM, Symbol: "POLY-1:YES", OrderID: "Ord1", Side: venue.Buy, Type: venue.MarketOrder, Price: "0.75", Size: "4", Filled: "4", Status: venue.StatusFilled}, hist[0])
+}
+
+// TestClaim checks only a claimable position is claimed, and its transaction is sent with no token allowed to leave the account.
+func TestClaim(t *testing.T) {
+	ctx := context.Background()
+	t.Run("claimable position is paid out", func(t *testing.T) {
+		e := newEnv(t)
+		e.f.positions = []any{map[string]any{"pubkey": "PosW", "marketId": "POLY-2", "isYes": true, "contractsMicro": "3000000", "claimable": true}}
+		res, err := e.c.Claim(ctx, venue.ClaimRequest{Account: e.user, Symbol: "POLY-2:YES"})
+		require.NoError(t, err)
+		assert.Equal(t, venue.OrderResult{Venue: venue.JupiterPM, Symbol: "POLY-2:YES", OrderID: "PosW", Status: venue.StatusFilled, TxID: "sig-1", Filled: "3", FilledAvg: "1"}, res)
+		assert.Equal(t, e.user, e.f.claimOwner)
+		assert.Empty(t, e.sol.policy.Expect)
+		assert.Equal(t, uint64(77), e.sol.policy.LastValidBlockHeight)
+		assert.Equal(t, []string{defaults.ProgramID, solana.ComputeBudgetProgram, solana.AssociatedTokenProgram}, e.sol.policy.AllowedPrograms)
+	})
+	t.Run("not ready, already claimed or not held is refused before signing", func(t *testing.T) {
+		e := newEnv(t)
+		e.f.positions = []any{
+			map[string]any{"pubkey": "PosA", "marketId": "POLY-1", "isYes": true, "claimable": false},
+			map[string]any{"pubkey": "PosB", "marketId": "POLY-2", "isYes": true, "claimed": true},
+		}
+		_, err := e.c.Claim(ctx, venue.ClaimRequest{Account: e.user, Symbol: "POLY-1:YES"})
+		require.ErrorIs(t, err, venue.ErrRejected)
+		_, err = e.c.Claim(ctx, venue.ClaimRequest{Account: e.user, Symbol: "POLY-2:YES"})
+		require.ErrorIs(t, err, venue.ErrRejected)
+		_, err = e.c.Claim(ctx, venue.ClaimRequest{Account: e.user, Symbol: "POLY-3:NO"})
+		require.ErrorIs(t, err, venue.ErrNotFound)
+		assert.Zero(t, e.sol.calls)
+		assert.Empty(t, e.f.claimOwner)
+	})
 }

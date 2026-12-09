@@ -30,7 +30,7 @@ func TestVenueClients(t *testing.T) {
 	require.NoError(t, err)
 	sol := func(venue.Name) *solana.Client { return nil }
 
-	clients, jup, err := venueClients(cfg, venue.HTTP{}, sol, signer.Unconfigured{}, nil, zap.NewNop())
+	clients, jup, err := venueClients(cfg, venue.HTTP{}, sol, signer.Unconfigured{}, nil, nil, zap.NewNop())
 
 	require.NoError(t, err)
 	require.NotNil(t, jup)

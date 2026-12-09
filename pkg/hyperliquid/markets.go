@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -20,8 +22,12 @@ const snapshotTTL = time.Second
 // candleIntervals are the candle intervals Hyperliquid offers.
 var candleIntervals = []string{"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "8h", "12h", "1d", "3d", "1w", "1M"}
 
-// spotAssetOffset is added to a spot market's number to get the asset number Hyperliquid uses in orders.
-const spotAssetOffset = 10000
+// These turn a market's place in its list into its order asset number: spot adds spotAssetOffset, a builder perp builderAssetOffset plus builderDexStride per dex.
+const (
+	spotAssetOffset    = 10000
+	builderAssetOffset = 100000
+	builderDexStride   = 10000
+)
 
 // asset describes one tradable Hyperliquid market and the rules for its order sizes.
 type asset struct {
@@ -34,6 +40,10 @@ type asset struct {
 	Quote       string
 	MaxLeverage int
 	Delisted    bool
+	Dex         string
+	Collateral  int
+	Isolated    bool
+	Class       string
 }
 
 // universe is the cached list of Hyperliquid markets, looked up by our symbol or by Hyperliquid's coin name.
@@ -41,6 +51,7 @@ type universe struct {
 	bySymbol map[string]asset
 	byCoin   map[string]asset
 	symbols  []string
+	dexes    []string
 }
 
 // nextNonce returns a time-based number that is always higher than the last one, so no two requests share it.
@@ -54,14 +65,17 @@ func (c *Client) nextNonce() int64 {
 	}
 }
 
-// perpMeta is Hyperliquid's list of futures markets and their size and leverage rules.
+// perpMeta is Hyperliquid's list of futures markets with their size, leverage and margin rules, and for a builder dex the spot token its margin is held in.
 type perpMeta struct {
 	Universe []struct {
-		Name        string `json:"name"`
-		SzDecimals  int    `json:"szDecimals"`
-		MaxLeverage int    `json:"maxLeverage"`
-		IsDelisted  bool   `json:"isDelisted"`
+		Name         string `json:"name"`
+		SzDecimals   int    `json:"szDecimals"`
+		MaxLeverage  int    `json:"maxLeverage"`
+		IsDelisted   bool   `json:"isDelisted"`
+		OnlyIsolated bool   `json:"onlyIsolated"`
+		MarginMode   string `json:"marginMode"`
 	} `json:"universe"`
+	CollateralToken int `json:"collateralToken"`
 }
 
 // perpCtx is Hyperliquid's live figures for one futures market, such as prices, funding and volume.
@@ -120,6 +134,97 @@ func decodePair(raw []json.RawMessage, meta, ctxs any) error {
 	return nil
 }
 
+// perpAssets turns one perp dex's market list into assets, numbered from base and with the dex name kept; the first dex has the empty name and base 0.
+func perpAssets(pm perpMeta, dex string, base int) []asset {
+	out := make([]asset, 0, len(pm.Universe))
+	for i, p := range pm.Universe {
+		a := asset{Symbol: p.Name, Coin: p.Name, Index: base + i, SzDecimals: p.SzDecimals, Base: p.Name, Quote: "USDC", MaxLeverage: p.MaxLeverage, Delisted: p.IsDelisted, Dex: dex, Collateral: pm.CollateralToken}
+		if dex != "" {
+			_, a.Base, _ = strings.Cut(p.Name, ":")
+			a.Isolated = p.OnlyIsolated || p.MarginMode == "noCross" || p.MarginMode == "strictIsolated"
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// builders is the cached list of builder-deployed perp markets: every dex's name, its markets with their asset class, and their live figures.
+type builders struct {
+	dexes  []string
+	assets []asset
+	ctxs   map[string]perpCtx
+}
+
+// builderSet returns the builder-deployed perp markets, reading them again once they are older than HYPERLIQUID_BUILDER_DEX_TTL.
+func (c *Client) builderSet(ctx context.Context) (builders, error) {
+	c.mu.RLock()
+	b, at := c.builders, c.buildersAt
+	c.mu.RUnlock()
+	if b != nil && time.Since(at) < c.cfg.BuilderDexTTL {
+		return *b, nil
+	}
+	v, err, _ := c.snaps.Do("builders", func() (any, error) { return c.loadBuilders(ctx) })
+	if err != nil {
+		return builders{}, err
+	}
+	return v.(builders), nil
+}
+
+// loadBuilders reads every builder-deployed perp dex (perpDexs), each dex's markets with live figures (metaAndAssetCtxs with dex) and each market's asset class (perpCategories), lowercased, with "stock" read as "stocks".
+func (c *Client) loadBuilders(ctx context.Context) (builders, error) {
+	var dexes []*struct {
+		Name string `json:"name"`
+	}
+	var categories [][2]string
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return c.info(gctx, map[string]any{"type": "perpDexs"}, &dexes) })
+	g.Go(func() error { return c.info(gctx, map[string]any{"type": "perpCategories"}, &categories) })
+	if err := g.Wait(); err != nil {
+		return builders{}, err
+	}
+	classes := make(map[string]string, len(categories))
+	for _, pair := range categories {
+		classes[pair[0]] = strings.ToLower(pair[1])
+		if classes[pair[0]] == "stock" {
+			classes[pair[0]] = "stocks"
+		}
+	}
+	raws := make([][]json.RawMessage, len(dexes))
+	g, gctx = errgroup.WithContext(ctx)
+	for i, d := range dexes {
+		if i == 0 || d == nil || d.Name == "" {
+			continue
+		}
+		g.Go(func() error { return c.info(gctx, map[string]any{"type": "metaAndAssetCtxs", "dex": d.Name}, &raws[i]) })
+	}
+	if err := g.Wait(); err != nil {
+		return builders{}, err
+	}
+	out := builders{ctxs: map[string]perpCtx{}}
+	for i, raw := range raws {
+		if raw == nil {
+			continue
+		}
+		var pm perpMeta
+		var pc []perpCtx
+		if err := decodePair(raw, &pm, &pc); err != nil {
+			return builders{}, err
+		}
+		out.dexes = append(out.dexes, dexes[i].Name)
+		for j, a := range perpAssets(pm, dexes[i].Name, builderAssetOffset+i*builderDexStride) {
+			a.Class = classes[a.Coin]
+			out.assets = append(out.assets, a)
+			if j < len(pc) {
+				out.ctxs[a.Coin] = pc[j]
+			}
+		}
+	}
+	c.mu.Lock()
+	c.builders, c.buildersAt = &out, time.Now()
+	c.mu.Unlock()
+	return out, nil
+}
+
 // loadSnapshot fetches all futures and spot markets with their live figures and refreshes the cached market list.
 func (c *Client) loadSnapshot(ctx context.Context) (snapshot, error) {
 	var perpRaw, spotRaw []json.RawMessage
@@ -139,23 +244,34 @@ func (c *Client) loadSnapshot(ctx context.Context) (snapshot, error) {
 	if err := decodePair(spotRaw, &sm, &sc); err != nil {
 		return snapshot{}, err
 	}
-	u := &universe{bySymbol: map[string]asset{}, byCoin: map[string]asset{}}
+	b, err := c.builderSet(ctx)
+	if err != nil {
+		return snapshot{}, err
+	}
+	u := &universe{bySymbol: map[string]asset{}, byCoin: map[string]asset{}, dexes: b.dexes}
 	add := func(a asset) {
 		u.bySymbol[a.Symbol] = a
 		u.byCoin[a.Coin] = a
 		u.symbols = append(u.symbols, a.Symbol)
 	}
 	snap := snapshot{universe: u, perpCtxs: map[string]perpCtx{}, spotCtxs: map[string]spotCtx{}}
-	for i, p := range pm.Universe {
-		add(asset{Symbol: p.Name, Coin: p.Name, Index: i, SzDecimals: p.SzDecimals, Base: p.Name, Quote: "USDC", MaxLeverage: p.MaxLeverage, Delisted: p.IsDelisted})
+	for i, a := range perpAssets(pm, "", 0) {
+		add(a)
 		if i < len(pc) {
-			snap.perpCtxs[p.Name] = pc[i]
+			snap.perpCtxs[a.Coin] = pc[i]
 		}
 	}
 	tokens := map[int]int{}
 	for i, t := range sm.Tokens {
 		tokens[t.Index] = i
 	}
+	for _, a := range b.assets {
+		if t, ok := tokens[a.Collateral]; ok {
+			a.Quote = sm.Tokens[t].Name
+		}
+		add(a)
+	}
+	maps.Copy(snap.perpCtxs, b.ctxs)
 	for _, s := range sm.Universe {
 		if len(s.Tokens) != 2 {
 			continue
@@ -269,6 +385,7 @@ func toMarket(a asset, snap snapshot) venue.Market {
 		}
 	} else {
 		m.MaxLeverage = strconv.Itoa(a.MaxLeverage)
+		builderExtra(a, m.Extra)
 		if pc, ok := snap.perpCtxs[a.Coin]; ok {
 			m.Volume24hUSD = venue.USD(pc.DayNtlVlm)
 			m.OpenInterestUSD = venue.USDProduct(pc.OpenInterest, pc.MarkPx)
@@ -278,6 +395,20 @@ func toMarket(a asset, snap snapshot) venue.Market {
 		m.Status, m.Extra["venueStatus"] = venue.MarketClosed, "delisted"
 	}
 	return m
+}
+
+// builderExtra names a builder-deployed perp's dex, its asset class when Hyperliquid gives one and whether it trades on isolated margin only; other markets are left as they are.
+func builderExtra(a asset, extra map[string]string) {
+	if a.Dex == "" {
+		return
+	}
+	extra["dex"] = a.Dex
+	if a.Class != "" {
+		extra["assetClass"] = a.Class
+	}
+	if a.Isolated {
+		extra["marginMode"] = "isolated"
+	}
 }
 
 // Markets lists every Hyperliquid market using fresh data, with each market's volume and open interest.
