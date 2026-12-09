@@ -356,6 +356,17 @@ type Trading interface {
 	CancelAll(ctx context.Context, account, symbol string) ([]OrderResult, error)
 }
 
+// FeeRates are the fees one account pays taking liquidity on a market, as fractions of the traded value: the venue's own taker fee and the business's app fee that rides on the order.
+type FeeRates struct {
+	Venue string
+	App   string
+}
+
+// Fees is a venue whose quotes leave its fees out, so they are added on top: it names the taker and app fee rates an account pays on a market. Venues whose quotes already price their fees in do not offer it.
+type Fees interface {
+	Fees(ctx context.Context, account, symbol string) (FeeRates, error)
+}
+
 // Client is a full connection to one venue covering market data, accounts and trading.
 type Client interface {
 	Name() Name

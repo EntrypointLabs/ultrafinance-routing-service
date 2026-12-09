@@ -349,3 +349,16 @@ func (c *Client) Ticker(ctx context.Context, symbol string) (venue.Ticker, error
 	}
 	return t, nil
 }
+
+// Fees returns the market's taker fee from the cached catalog; Phoenix orders carry no app fee, so that is zero.
+func (c *Client) Fees(ctx context.Context, _, symbol string) (venue.FeeRates, error) {
+	m, err := c.listed(ctx, symbol)
+	if err != nil {
+		return venue.FeeRates{}, err
+	}
+	taker, ok := new(big.Rat).SetString(m.TakerFee.String())
+	if !ok || taker.Sign() < 0 {
+		return venue.FeeRates{}, fmt.Errorf("%w: phoenix %s has no taker fee", venue.ErrUpstream, m.Symbol)
+	}
+	return venue.FeeRates{Venue: ratString(taker), App: "0"}, nil
+}

@@ -43,12 +43,14 @@ const maxDecimalLen = 39
 // decimalPattern matches a plain number with up to 20 whole digits and 18 decimal places.
 var decimalPattern = regexp.MustCompile(`^\d{1,20}(\.\d{1,18})?$`)
 
-// Config holds the time limits, page sizes and body size limit for the HTTP API, and the store agent daily limits are counted in.
+// Config holds the time limits, page sizes and body size limit for the HTTP API, how long a route waits for prices and how old a book it trusts, and the store agent daily limits are counted in.
 type Config struct {
 	RequestTimeout time.Duration
 	WriteTimeout   time.Duration
 	DefaultDepth   int
 	MaxDepth       int
+	RouteTimeout   time.Duration
+	MaxBookAge     time.Duration
 	DefaultLimit   int
 	MaxLimit       int
 	MaxBodyBytes   int64
@@ -164,6 +166,7 @@ func (a *API) Register(r gin.IRouter, g Guards) {
 	w.POST("/accounts/:account/register", a.registerAccount)
 	w.POST("/accounts/:account/deposit", a.deposit)
 	w.POST("/accounts/:account/withdraw", a.withdraw)
+	a.registerRoutes(v1, g)
 }
 
 // health replies that the service is up, and "degraded" while the rate limit has lost the business Redis.
@@ -897,17 +900,22 @@ func (a *API) placeOrder(c *gin.Context) {
 		if err != nil {
 			return venue.OrderResult{}, err
 		}
-		if req.ClientID == "" {
-			req.ClientID = ClientIDFromKey(c.GetHeader(middleware.IdempotencyKeyHeader))
-		}
-		settle, err := a.reserveSpend(ctx, vc, c, req)
-		if err != nil {
-			return venue.OrderResult{}, err
-		}
-		res, err := vc.PlaceOrder(ctx, req)
-		settle(err)
-		return res, err
+		return a.place(ctx, vc, c, req)
 	})(c)
+}
+
+// place sends a checked order to its venue the one way every order goes, venue-addressed or routed: the request key becomes the order ID when none is given and an agent key's order is counted against its agent's daily limit first.
+func (a *API) place(ctx context.Context, vc venue.Client, c *gin.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
+	if req.ClientID == "" {
+		req.ClientID = ClientIDFromKey(c.GetHeader(middleware.IdempotencyKeyHeader))
+	}
+	settle, err := a.reserveSpend(ctx, vc, c, req)
+	if err != nil {
+		return venue.OrderResult{}, err
+	}
+	res, err := vc.PlaceOrder(ctx, req)
+	settle(err)
+	return res, err
 }
 
 // cancelOrder cancels one order for an account the caller may access.

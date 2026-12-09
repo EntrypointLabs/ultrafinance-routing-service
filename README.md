@@ -50,6 +50,17 @@ The running service serves the API reference at `/docs` and the spec at `/docs/o
 | POST | `/v1/{venue}/orders` | token + body `account` | body: `PlaceOrderRequest` |
 | DELETE | `/v1/{venue}/orders` | token + body `account` | body: `CancelOrderRequest` |
 | DELETE | `/v1/{venue}/accounts/{account}/orders?symbol=` | token + account | cancel all, optionally for one symbol |
+| GET | `/v1/route/instruments` | token | instruments more than one venue trades as the same product; see [Routed orders](#routed-orders) |
+| POST | `/v1/route/quote` | token + body `accounts` | prices the order on every eligible venue at once and names the best; no `Idempotency-Key` |
+| POST | `/v1/route/orders` | token + body `accounts` | routes, then places on the chosen venue through the `/v1/{venue}/orders` path; `X-UF-Venue` names it |
+
+### Routed orders
+
+`/v1/route/*` sends one order to the venue with the best all-in price. The instruments are a reviewed list in `pkg/route/instruments.go`: 47 crypto perps both Hyperliquid's main exchange and Phoenix list under the same symbol, and `SOL/USDC` spot on Jupiter (SOL) and Hyperliquid (Unit's USOL). Stocks, stock perps, prediction markets and builder-deployed markets are never routed. `route.Derive` groups catalogue markets into candidates for the list; a candidate joins only after review.
+
+A routed request names the instrument, the customer's wallets (`accounts`, one per chain), the side, the size (base units for a perp, USDC to spend for a spot buy; routed spot orders are buys) and an optional `slippage`. Each venue is asked at once within `ROUTE_QUOTE_TIMEOUT`. A venue is considered only when an account on its chain is given and the customer can trade there: free collateral for a perp, enough USDC for a spot buy. Hyperliquid and Phoenix are priced by walking their order book for the full size (a book older than `ROUTE_MAX_BOOK_AGE` is left out) and adding the account's taker fee (Hyperliquid `userFees`, Phoenix's market `takerFee`) and the business's app fee (the Hyperliquid builder fee; Phoenix carries none). Jupiter's quote prices its pool fees and the business's spot fee in. The lowest all-in price wins a buy and the highest a sell; a tie goes to the venue listed first. A perp goes only to the venue where the customer already holds a position in that market, and venues whose prices are more than 5% apart route nowhere. Every venue's option comes back with a `code` when it was left out.
+
+`POST /v1/route/orders` places a market order on the chosen venue through the same code as `POST /v1/{venue}/orders`: the wallet signing gate, agent limits and idempotency all apply, and the `Idempotency-Key` replay returns the first answer without routing again. One venue takes the whole order; nothing is split, and a refusal is not retried elsewhere. A Hyperliquid spot buy carries the base units `size` USDC bought on the book, rounded down to a lot, so it may spend up to `slippage` more.
 
 ### Authentication
 
@@ -283,6 +294,8 @@ Each upstream (Solana RPC, World markets API, World order API, Phoenix API, Hype
 | `SHUTDOWN_TIMEOUT` | `90s` |  |
 | `ORDERBOOK_DEFAULT_DEPTH` | `20` | `depth` when omitted |
 | `ORDERBOOK_MAX_DEPTH` | `500` | largest accepted `depth` |
+| `ROUTE_QUOTE_TIMEOUT` | `4s` | how long a routed quote or order waits for every venue's price; shorter than `REQUEST_TIMEOUT` |
+| `ROUTE_MAX_BOOK_AGE` | `15s` | an order book older than this is left out of a route as `stale_book` |
 | `PAGE_DEFAULT_LIMIT` | `100` | `limit` when omitted |
 | `PAGE_MAX_LIMIT` | `1000` | largest accepted `limit` |
 | `CANDLE_DEFAULT_LOOKBACK` | `24h` | window of `/candles` when `from` is omitted |

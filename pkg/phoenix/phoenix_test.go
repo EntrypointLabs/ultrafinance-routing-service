@@ -425,6 +425,16 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
+// TestFees checks a market's taker fee comes from the catalog and Phoenix orders carry no app fee.
+func TestFees(t *testing.T) {
+	c := newTestClient(t, route{method: http.MethodGet, path: "/v1/view/exchange/markets", body: "[" + marketJSON + "]"})
+	got, err := c.Fees(context.Background(), "acct", "SOL-PERP")
+	require.NoError(t, err)
+	assert.Equal(t, venue.FeeRates{Venue: "0.0005", App: "0"}, got)
+	_, err = c.Fees(context.Background(), "acct", "NOPE")
+	assert.ErrorIs(t, err, venue.ErrNotFound)
+}
+
 // TestOrderSafety checks that unsafe inputs, unsafe instructions and unclear sends are handled without losing money.
 func TestOrderSafety(t *testing.T) {
 	t.Run("cancel refuses anything but the requested cancel", func(t *testing.T) {

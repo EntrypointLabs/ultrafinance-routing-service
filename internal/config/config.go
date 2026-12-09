@@ -59,6 +59,8 @@ type Server struct {
 	ShutdownTimeout        time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"90s"`
 	DefaultDepth           int           `env:"ORDERBOOK_DEFAULT_DEPTH" envDefault:"20"`
 	MaxDepth               int           `env:"ORDERBOOK_MAX_DEPTH" envDefault:"500"`
+	RouteQuoteTimeout      time.Duration `env:"ROUTE_QUOTE_TIMEOUT" envDefault:"4s"`
+	RouteMaxBookAge        time.Duration `env:"ROUTE_MAX_BOOK_AGE" envDefault:"15s"`
 	DefaultLimit           int           `env:"PAGE_DEFAULT_LIMIT" envDefault:"100"`
 	MaxLimit               int           `env:"PAGE_MAX_LIMIT" envDefault:"1000"`
 	CandleLookback         time.Duration `env:"CANDLE_DEFAULT_LOOKBACK" envDefault:"24h"`
@@ -248,6 +250,8 @@ func (s Server) Validate() error {
 		{"MAX_BODY_BYTES", s.MaxBodyBytes},
 		{"GZIP_THRESHOLD_BYTES", int64(s.GzipThreshold)},
 		{"ORDERBOOK_DEFAULT_DEPTH", int64(s.DefaultDepth)},
+		{"ROUTE_QUOTE_TIMEOUT", int64(s.RouteQuoteTimeout)},
+		{"ROUTE_MAX_BOOK_AGE", int64(s.RouteMaxBookAge)},
 		{"PAGE_DEFAULT_LIMIT", int64(s.DefaultLimit)},
 		{"CANDLE_DEFAULT_LOOKBACK", int64(s.CandleLookback)},
 		{"IDEMPOTENCY_TTL", int64(s.IdempotencyTTL)},
@@ -278,6 +282,9 @@ func (s Server) Validate() error {
 	}
 	if s.MaxDepth < s.DefaultDepth {
 		errs = append(errs, errors.New("ORDERBOOK_MAX_DEPTH must be at least ORDERBOOK_DEFAULT_DEPTH"))
+	}
+	if s.RouteQuoteTimeout >= s.RequestTimeout {
+		errs = append(errs, errors.New("ROUTE_QUOTE_TIMEOUT must be shorter than REQUEST_TIMEOUT"))
 	}
 	if s.MaxLimit < s.DefaultLimit {
 		errs = append(errs, errors.New("PAGE_MAX_LIMIT must be at least PAGE_DEFAULT_LIMIT"))

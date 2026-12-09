@@ -260,6 +260,8 @@ func run(cfg config.Config, log *zap.Logger) (err error) {
 		WriteTimeout:   cfg.Server.WriteTimeout,
 		DefaultDepth:   cfg.Server.DefaultDepth,
 		MaxDepth:       cfg.Server.MaxDepth,
+		RouteTimeout:   cfg.Server.RouteQuoteTimeout,
+		MaxBookAge:     cfg.Server.RouteMaxBookAge,
 		DefaultLimit:   cfg.Server.DefaultLimit,
 		MaxLimit:       cfg.Server.MaxLimit,
 		MaxBodyBytes:   cfg.Server.MaxBodyBytes,

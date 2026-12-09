@@ -42,6 +42,7 @@ var restInfoFixtures = map[string]string{
 	"historicalOrders":       `[{"order":{"coin":"BTC","side":"B","limitPx":"60000","sz":"0","oid":5,"timestamp":1700000000000,"origSz":"0.01","tif":"Ioc","orderType":"Market"},"status":"filled","statusTimestamp":1700000000001}]`,
 	"userFills":              `[{"coin":"PURR/USDC","px":"0.2","sz":"100","side":"A","time":1700000000000,"oid":9,"tid":10,"fee":"0.01"}]`,
 	"allMids":                `{"ETH":"3100.5","BTC":"61005"}`,
+	"userFees":               `{"userCrossRate":"0.00045","userAddRate":"0.00015","userSpotCrossRate":"0.0007","userSpotAddRate":"0.0004"}`,
 	"activeAssetData":        `{"user":"0xabc","coin":"ETH","leverage":{"type":"isolated","value":20},"maxTradeSzs":["1","1"],"availableToTrade":["1","1"]}`,
 }
 
@@ -962,6 +963,26 @@ func TestBuilderFee(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, cancelAction{Type: "cancel"}, same)
 	})
+}
+
+// TestFees checks a perp pays the account's perp taker rate, spot its spot rate, and both carry the builder fee in tenths of a basis point.
+func TestFees(t *testing.T) {
+	ctx := context.Background()
+	s := &builderSigner{scriptedSigner: scriptedSigner{keySigner: keySigner{key: testKey}}, fee: &signer.BuilderFee{Address: "0x01", Fee: 50}}
+	c, f, _ := newRESTClientSigned(t, s)
+	perp, err := c.Fees(ctx, "0xabc", "BTC")
+	require.NoError(t, err)
+	require.Equal(t, venue.FeeRates{Venue: "0.00045", App: "0.0005"}, perp)
+	spot, err := c.Fees(ctx, "0xabc", "PURR/USDC")
+	require.NoError(t, err)
+	require.Equal(t, venue.FeeRates{Venue: "0.0007", App: "0.0005"}, spot)
+	require.Equal(t, 2, f.infoCalls["userFees"])
+	plain, _ := newRESTClient(t)
+	none, err := plain.Fees(ctx, "0xabc", "BTC")
+	require.NoError(t, err)
+	require.Equal(t, "0", none.App)
+	_, err = plain.Fees(ctx, "0xabc", "NOPE")
+	require.ErrorIs(t, err, venue.ErrNotFound)
 }
 
 // TestMarketMetricsAndStatus checks listings carry day volume and perp open interest in dollars from metaAndAssetCtxs, null figures when a market has no live context, and delisted markets mapped to closed.

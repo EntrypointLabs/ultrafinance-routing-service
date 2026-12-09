@@ -26,6 +26,44 @@ definitions:
           $ref: '#/definitions/venue.OrderResult'
         type: array
     type: object
+  httpapi.RouteInstruments:
+    properties:
+      instruments:
+        items:
+          $ref: '#/definitions/route.Instrument'
+        type: array
+    type: object
+  httpapi.RouteOrder:
+    properties:
+      order:
+        $ref: '#/definitions/venue.OrderResult'
+      route:
+        $ref: '#/definitions/route.Quote'
+    type: object
+  httpapi.RouteRequest:
+    properties:
+      accounts:
+        items:
+          type: string
+        type: array
+      clientId:
+        type: string
+      instrument:
+        example: BTC-PERP
+        type: string
+      side:
+        allOf:
+        - $ref: '#/definitions/venue.Side'
+        enum:
+        - buy
+        - sell
+      size:
+        example: "0.01"
+        type: string
+      slippage:
+        example: "0.01"
+        type: string
+    type: object
   httperror.Body:
     properties:
       code:
@@ -39,6 +77,93 @@ definitions:
         $ref: '#/definitions/httperror.Body'
       requestId:
         type: string
+    type: object
+  route.Instrument:
+    properties:
+      base:
+        type: string
+      id:
+        type: string
+      kind:
+        allOf:
+        - $ref: '#/definitions/venue.MarketKind'
+        enum:
+        - perp
+        - spot
+      legs:
+        items:
+          $ref: '#/definitions/route.Leg'
+        type: array
+      quote:
+        type: string
+    type: object
+  route.Leg:
+    properties:
+      symbol:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+    type: object
+  route.Option:
+    properties:
+      account:
+        type: string
+      allInPrice:
+        type: string
+      appFeeRate:
+        type: string
+      best:
+        type: boolean
+      code:
+        type: string
+      feesInPrice:
+        type: boolean
+      holdsPosition:
+        type: boolean
+      price:
+        type: string
+      reason:
+        type: string
+      size:
+        type: string
+      status:
+        enum:
+        - quoted
+        - excluded
+        type: string
+      symbol:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
+      venueFeeRate:
+        type: string
+    type: object
+  route.Quote:
+    properties:
+      instrument:
+        type: string
+      kind:
+        allOf:
+        - $ref: '#/definitions/venue.MarketKind'
+        enum:
+        - perp
+        - spot
+      options:
+        items:
+          $ref: '#/definitions/route.Option'
+        type: array
+      side:
+        allOf:
+        - $ref: '#/definitions/venue.Side'
+        enum:
+        - buy
+        - sell
+      size:
+        type: string
+      symbol:
+        type: string
+      venue:
+        $ref: '#/definitions/venue.Name'
     type: object
   stream.ClientMessage:
     properties:
@@ -2151,6 +2276,224 @@ paths:
       summary: Quote an order
       tags:
       - orders
+  /v1/route/instruments:
+    get:
+      description: |-
+        Lists the instruments that routed orders can trade.
+
+        - Each instrument is one product that two or more venues trade as the same thing, with each venue's own symbol.
+        - Perps route between Hyperliquid and Phoenix. `SOL/USDC` spot routes between Jupiter and Hyperliquid spot.
+        - Stocks, stock perps and prediction markets are never routed.
+        - Needs `markets:read`.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/httpapi.RouteInstruments'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: API key lacks markets:read (insufficient_scope), or is used
+            from an address or website it does not allow (ip_not_allowed, origin_not_allowed)
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded; wait for Retry-After
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: API key check unavailable (auth_unavailable)
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      summary: List routable instruments
+      tags:
+      - routed orders
+  /v1/route/orders:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Picks the venue with the best all-in price for the order, as `POST /v1/route/quote` does, and places a market order there.
+
+        - Takes the same body as `POST /v1/route/quote`.
+        - The order goes through the same path as `POST /v1/{venue}/orders`: the customer's wallet signs it, and the business's trading rules, agent limits and signing pause apply.
+        - A perp order carries `size`. A spot buy on Jupiter spends `size` USDC. On Hyperliquid spot it buys the base units that `size` USDC bought on the book, rounded down to a whole lot, so it can spend up to `slippage` more.
+        - One venue takes the whole order. Orders are never split across venues, and a venue's refusal is not retried on another.
+        - `X-UF-Venue` names the chosen venue on every answer, refusals included.
+        - Requires an `Idempotency-Key` header. A retry with the same key returns the first answer and never routes again.
+        - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
+      parameters:
+      - description: Unique key for this order; retries with the same key return the
+          first answer
+        in: header
+        name: Idempotency-Key
+        required: true
+        type: string
+      - description: Order to route and place
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.RouteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-UF-Venue:
+              description: The venue the order was placed on
+              type: string
+          schema:
+            $ref: '#/definitions/httpapi.RouteOrder'
+        "202":
+          description: Submitted but outcome unknown (code outcome_unknown); X-UF-Venue
+            names the venue to reconcile on
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "400":
+          description: Invalid input, an unknown instrument or a routed spot sell
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on one of the accounts, the API key lacks
+            trading:write (insufficient_scope) or is a test key (test_key_read_only);
+            also agent_daily_limit_exceeded
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "409":
+          description: A request with the same Idempotency-Key is still running
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "422":
+          description: No venue can take the order (no_eligible_venue), or the chosen
+            venue or the business's trading rules refused it
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "423":
+          description: Trading is paused for the business (signing_paused), the customer
+            is not active (customer_inactive) or the wallet is on hold (signing_refused);
+            nothing was sent
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded, ours or the venue's (rate_limited); wait
+            for Retry-After
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "502":
+          description: Venue error
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: Signing not configured, or API key check unavailable (auth_unavailable)
+          schema:
+            $ref: '#/definitions/httperror.Response'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      summary: Place a routed order
+      tags:
+      - routed orders
+  /v1/route/quote:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Prices one order on every venue that trades the instrument and picks the best.
+
+        | Field | Meaning |
+        | --- | --- |
+        | `instrument` | Required. An id from `GET /v1/route/instruments`, such as `BTC-PERP` or `SOL/USDC`. |
+        | `accounts` | Required. The customer's wallet addresses, one per chain, 1 to 4. A venue is only considered when one of them is on its chain. |
+        | `side` | Required. `buy` or `sell`. Routed spot orders are buys. |
+        | `size` | Required. Base units for a perp, such as `0.01` BTC. USDC to spend for a spot buy. |
+        | `slippage` | Optional. The largest price move the placed order accepts, as a fraction. |
+        | `clientId` | Optional. Ignored by quotes. |
+
+        - Every venue is asked at once and given `ROUTE_QUOTE_TIMEOUT` (4 seconds) to answer.
+        - Book venues (Hyperliquid, Phoenix) are priced by walking their order book for the full size, then adding the venue's taker fee for this account and the business's app fee. Jupiter's quote already prices its fees in, so `feesInPrice` is `true`.
+        - `allInPrice` is the price per unit after fees. The lowest wins a buy and the highest wins a sell. A tie goes to the venue listed first in the instrument.
+        - A venue is left out, with a `code`, when the customer has no account or collateral there, its market is closed, its book is stale or too thin, or it did not answer. Perps go only to the venue where the customer already holds a position in that market. When venues' prices are more than 5% apart, none is chosen.
+        - `venue` and `symbol` name the chosen venue. They are absent when no venue can take the order.
+        - Takes no `Idempotency-Key`, because nothing is placed. Needs `trading:read`.
+
+        | Option `code` | Meaning |
+        | --- | --- |
+        | `venue_unavailable` | The venue is not connected or did not answer. |
+        | `no_account` | No account was given for the venue's chain, or the customer has none on the venue. |
+        | `no_collateral` | The customer's perp account on the venue has no free collateral. |
+        | `insufficient_balance` | The customer holds less USDC on the venue than the spot buy spends. |
+        | `market_closed` | The venue's market is not active or not the instrument's kind. |
+        | `position_on_other_venue` | The customer holds a position in this market on another venue. |
+        | `stale_book` | The venue's order book is older than `ROUTE_MAX_BOOK_AGE` (15 seconds). |
+        | `insufficient_liquidity` | The venue's book cannot fill the full size. |
+        | `quote_failed` | The venue refused or failed to price the order. |
+        | `prices_disagree` | Venues' prices are more than 5% apart. |
+      parameters:
+      - description: Order to route
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/httpapi.RouteRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/route.Quote'
+        "400":
+          description: Invalid input, an unknown instrument or a routed spot sell
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "401":
+          description: 'Missing or invalid token: {"error":"unauthorized"}; an unknown,
+            expired or revoked API key answers code invalid_api_key'
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Caller may not act on one of the accounts, or the API key lacks
+            trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed
+            for a key used from elsewhere
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "429":
+          description: Rate limit exceeded; wait for Retry-After
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "503":
+          description: API key check unavailable (auth_unavailable)
+          schema:
+            $ref: '#/definitions/httperror.Response'
+        "504":
+          description: Request timed out (empty body)
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      summary: Quote a routed order
+      tags:
+      - routed orders
   /v1/venues:
     get:
       description: |-

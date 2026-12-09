@@ -44,6 +44,257 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/route/instruments": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Lists the instruments that routed orders can trade.\n\n- Each instrument is one product that two or more venues trade as the same thing, with each venue's own symbol.\n- Perps route between Hyperliquid and Phoenix. ` + "`" + `SOL/USDC` + "`" + ` spot routes between Jupiter and Hyperliquid spot.\n- Stocks, stock perps and prediction markets are never routed.\n- Needs ` + "`" + `markets:read` + "`" + `.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "routed orders"
+                ],
+                "summary": "List routable instruments",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/httpapi.RouteInstruments"
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "API key lacks markets:read (insufficient_scope), or is used from an address or website it does not allow (ip_not_allowed, origin_not_allowed)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Rate limit exceeded; wait for Retry-After",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "API key check unavailable (auth_unavailable)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/route/orders": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Picks the venue with the best all-in price for the order, as ` + "`" + `POST /v1/route/quote` + "`" + ` does, and places a market order there.\n\n- Takes the same body as ` + "`" + `POST /v1/route/quote` + "`" + `.\n- The order goes through the same path as ` + "`" + `POST /v1/{venue}/orders` + "`" + `: the customer's wallet signs it, and the business's trading rules, agent limits and signing pause apply.\n- A perp order carries ` + "`" + `size` + "`" + `. A spot buy on Jupiter spends ` + "`" + `size` + "`" + ` USDC. On Hyperliquid spot it buys the base units that ` + "`" + `size` + "`" + ` USDC bought on the book, rounded down to a whole lot, so it can spend up to ` + "`" + `slippage` + "`" + ` more.\n- One venue takes the whole order. Orders are never split across venues, and a venue's refusal is not retried on another.\n- ` + "`" + `X-UF-Venue` + "`" + ` names the chosen venue on every answer, refusals included.\n- Requires an ` + "`" + `Idempotency-Key` + "`" + ` header. A retry with the same key returns the first answer and never routes again.\n- Needs ` + "`" + `trading:write` + "`" + `. Test keys answer ` + "`" + `403` + "`" + ` ` + "`" + `test_key_read_only` + "`" + `.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "routed orders"
+                ],
+                "summary": "Place a routed order",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Unique key for this order; retries with the same key return the first answer",
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "Order to route and place",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/httpapi.RouteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/httpapi.RouteOrder"
+                        },
+                        "headers": {
+                            "X-UF-Venue": {
+                                "type": "string",
+                                "description": "The venue the order was placed on"
+                            }
+                        }
+                    },
+                    "202": {
+                        "description": "Submitted but outcome unknown (code outcome_unknown); X-UF-Venue names the venue to reconcile on",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input, an unknown instrument or a routed spot sell",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Caller may not act on one of the accounts, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also agent_daily_limit_exceeded",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "A request with the same Idempotency-Key is still running",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "422": {
+                        "description": "No venue can take the order (no_eligible_venue), or the chosen venue or the business's trading rules refused it",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "423": {
+                        "description": "Trading is paused for the business (signing_paused), the customer is not active (customer_inactive) or the wallet is on hold (signing_refused); nothing was sent",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Rate limit exceeded, ours or the venue's (rate_limited); wait for Retry-After",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "502": {
+                        "description": "Venue error",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Signing not configured, or API key check unavailable (auth_unavailable)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/route/quote": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ],
+                "description": "Prices one order on every venue that trades the instrument and picks the best.\n\n| Field | Meaning |\n| --- | --- |\n| ` + "`" + `instrument` + "`" + ` | Required. An id from ` + "`" + `GET /v1/route/instruments` + "`" + `, such as ` + "`" + `BTC-PERP` + "`" + ` or ` + "`" + `SOL/USDC` + "`" + `. |\n| ` + "`" + `accounts` + "`" + ` | Required. The customer's wallet addresses, one per chain, 1 to 4. A venue is only considered when one of them is on its chain. |\n| ` + "`" + `side` + "`" + ` | Required. ` + "`" + `buy` + "`" + ` or ` + "`" + `sell` + "`" + `. Routed spot orders are buys. |\n| ` + "`" + `size` + "`" + ` | Required. Base units for a perp, such as ` + "`" + `0.01` + "`" + ` BTC. USDC to spend for a spot buy. |\n| ` + "`" + `slippage` + "`" + ` | Optional. The largest price move the placed order accepts, as a fraction. |\n| ` + "`" + `clientId` + "`" + ` | Optional. Ignored by quotes. |\n\n- Every venue is asked at once and given ` + "`" + `ROUTE_QUOTE_TIMEOUT` + "`" + ` (4 seconds) to answer.\n- Book venues (Hyperliquid, Phoenix) are priced by walking their order book for the full size, then adding the venue's taker fee for this account and the business's app fee. Jupiter's quote already prices its fees in, so ` + "`" + `feesInPrice` + "`" + ` is ` + "`" + `true` + "`" + `.\n- ` + "`" + `allInPrice` + "`" + ` is the price per unit after fees. The lowest wins a buy and the highest wins a sell. A tie goes to the venue listed first in the instrument.\n- A venue is left out, with a ` + "`" + `code` + "`" + `, when the customer has no account or collateral there, its market is closed, its book is stale or too thin, or it did not answer. Perps go only to the venue where the customer already holds a position in that market. When venues' prices are more than 5% apart, none is chosen.\n- ` + "`" + `venue` + "`" + ` and ` + "`" + `symbol` + "`" + ` name the chosen venue. They are absent when no venue can take the order.\n- Takes no ` + "`" + `Idempotency-Key` + "`" + `, because nothing is placed. Needs ` + "`" + `trading:read` + "`" + `.\n\n| Option ` + "`" + `code` + "`" + ` | Meaning |\n| --- | --- |\n| ` + "`" + `venue_unavailable` + "`" + ` | The venue is not connected or did not answer. |\n| ` + "`" + `no_account` + "`" + ` | No account was given for the venue's chain, or the customer has none on the venue. |\n| ` + "`" + `no_collateral` + "`" + ` | The customer's perp account on the venue has no free collateral. |\n| ` + "`" + `insufficient_balance` + "`" + ` | The customer holds less USDC on the venue than the spot buy spends. |\n| ` + "`" + `market_closed` + "`" + ` | The venue's market is not active or not the instrument's kind. |\n| ` + "`" + `position_on_other_venue` + "`" + ` | The customer holds a position in this market on another venue. |\n| ` + "`" + `stale_book` + "`" + ` | The venue's order book is older than ` + "`" + `ROUTE_MAX_BOOK_AGE` + "`" + ` (15 seconds). |\n| ` + "`" + `insufficient_liquidity` + "`" + ` | The venue's book cannot fill the full size. |\n| ` + "`" + `quote_failed` + "`" + ` | The venue refused or failed to price the order. |\n| ` + "`" + `prices_disagree` + "`" + ` | Venues' prices are more than 5% apart. |",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "routed orders"
+                ],
+                "summary": "Quote a routed order",
+                "parameters": [
+                    {
+                        "description": "Order to route",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/httpapi.RouteRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/route.Quote"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid input, an unknown instrument or a routed spot sell",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Missing or invalid token: {\"error\":\"unauthorized\"}; an unknown, expired or revoked API key answers code invalid_api_key",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Caller may not act on one of the accounts, or the API key lacks trading:read (insufficient_scope); also ip_not_allowed or origin_not_allowed for a key used from elsewhere",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "429": {
+                        "description": "Rate limit exceeded; wait for Retry-After",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "API key check unavailable (auth_unavailable)",
+                        "schema": {
+                            "$ref": "#/definitions/httperror.Response"
+                        }
+                    },
+                    "504": {
+                        "description": "Request timed out (empty body)"
+                    }
+                }
+            }
+        },
         "/v1/venues": {
             "get": {
                 "security": [
@@ -2292,6 +2543,65 @@ const docTemplate = `{
                 }
             }
         },
+        "httpapi.RouteInstruments": {
+            "type": "object",
+            "properties": {
+                "instruments": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/route.Instrument"
+                    }
+                }
+            }
+        },
+        "httpapi.RouteOrder": {
+            "type": "object",
+            "properties": {
+                "order": {
+                    "$ref": "#/definitions/venue.OrderResult"
+                },
+                "route": {
+                    "$ref": "#/definitions/route.Quote"
+                }
+            }
+        },
+        "httpapi.RouteRequest": {
+            "type": "object",
+            "properties": {
+                "accounts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "clientId": {
+                    "type": "string"
+                },
+                "instrument": {
+                    "type": "string",
+                    "example": "BTC-PERP"
+                },
+                "side": {
+                    "enum": [
+                        "buy",
+                        "sell"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/venue.Side"
+                        }
+                    ]
+                },
+                "size": {
+                    "type": "string",
+                    "example": "0.01"
+                },
+                "slippage": {
+                    "type": "string",
+                    "example": "0.01"
+                }
+            }
+        },
         "httperror.Body": {
             "type": "object",
             "properties": {
@@ -2311,6 +2621,144 @@ const docTemplate = `{
                 },
                 "requestId": {
                     "type": "string"
+                }
+            }
+        },
+        "route.Instrument": {
+            "type": "object",
+            "properties": {
+                "base": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "enum": [
+                        "perp",
+                        "spot"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/venue.MarketKind"
+                        }
+                    ]
+                },
+                "legs": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/route.Leg"
+                    }
+                },
+                "quote": {
+                    "type": "string"
+                }
+            }
+        },
+        "route.Leg": {
+            "type": "object",
+            "properties": {
+                "symbol": {
+                    "type": "string"
+                },
+                "venue": {
+                    "$ref": "#/definitions/venue.Name"
+                }
+            }
+        },
+        "route.Option": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string"
+                },
+                "allInPrice": {
+                    "type": "string"
+                },
+                "appFeeRate": {
+                    "type": "string"
+                },
+                "best": {
+                    "type": "boolean"
+                },
+                "code": {
+                    "type": "string"
+                },
+                "feesInPrice": {
+                    "type": "boolean"
+                },
+                "holdsPosition": {
+                    "type": "boolean"
+                },
+                "price": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "quoted",
+                        "excluded"
+                    ]
+                },
+                "symbol": {
+                    "type": "string"
+                },
+                "venue": {
+                    "$ref": "#/definitions/venue.Name"
+                },
+                "venueFeeRate": {
+                    "type": "string"
+                }
+            }
+        },
+        "route.Quote": {
+            "type": "object",
+            "properties": {
+                "instrument": {
+                    "type": "string"
+                },
+                "kind": {
+                    "enum": [
+                        "perp",
+                        "spot"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/venue.MarketKind"
+                        }
+                    ]
+                },
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/route.Option"
+                    }
+                },
+                "side": {
+                    "enum": [
+                        "buy",
+                        "sell"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/venue.Side"
+                        }
+                    ]
+                },
+                "size": {
+                    "type": "string"
+                },
+                "symbol": {
+                    "type": "string"
+                },
+                "venue": {
+                    "$ref": "#/definitions/venue.Name"
                 }
             }
         },

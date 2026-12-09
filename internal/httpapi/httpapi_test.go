@@ -139,13 +139,14 @@ func serviceToken(t *testing.T, s *auth.Signer) string {
 
 // serverOpts holds optional settings for a test server.
 type serverOpts struct {
-	keys  *keyauth.Authenticator
-	cfg   httpapi.Config
-	store middleware.IdempotencyStore
-	rates middleware.RateLimitStore
-	log   *zap.Logger
-	rps   float64
-	burst int
+	clients map[venue.Name]venue.Client
+	keys    *keyauth.Authenticator
+	cfg     httpapi.Config
+	store   middleware.IdempotencyStore
+	rates   middleware.RateLimitStore
+	log     *zap.Logger
+	rps     float64
+	burst   int
 }
 
 // testServer is a running test API server with its login fixture and default token.
@@ -188,7 +189,12 @@ func newServerWith(t *testing.T, fc *fakeClient, o serverOpts) *testServer {
 		IdempotencyStore: o.store,
 		RateLimitStore:   o.rates,
 	})
-	httpapi.New(map[venue.Name]venue.Client{fc.name: fc}, o.log, o.cfg).Register(engine, guards)
+	o.cfg.RouteTimeout = cmp.Or(o.cfg.RouteTimeout, 5*time.Second)
+	o.cfg.MaxBookAge = cmp.Or(o.cfg.MaxBookAge, 15*time.Second)
+	if o.clients == nil {
+		o.clients = map[venue.Name]venue.Client{fc.name: fc}
+	}
+	httpapi.New(o.clients, o.log, o.cfg).Register(engine, guards)
 	srv := httptest.NewServer(engine)
 	t.Cleanup(srv.Close)
 	return &testServer{Server: srv, auth: fx, token: fx.userToken(t, "user-a", "acct1", "a")}
@@ -1691,5 +1697,307 @@ func TestAgentDailyLimit(t *testing.T) {
 		resp, body = doAs(t, srv, freeAgent, http.MethodPost, "/v1/phoenix/orders", "x2", orderOf("buy", "0.1", "100"))
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
 		assert.EqualValues(t, 1, fc.placed.Load())
+	})
+}
+
+// routeVenue is a stand-in venue for routed orders with a preset market, book, account and quote, recording what it placed.
+type routeVenue struct {
+	*fakeClient
+	kind     venue.MarketKind
+	lot      string
+	asks     []venue.Level
+	bids     []venue.Level
+	bookAge  time.Duration
+	state    venue.AccountState
+	stateErr error
+	quote    venue.Quote
+	placeErr error
+	placedMu sync.Mutex
+	orders   []venue.PlaceOrderRequest
+}
+
+// Market returns an active market of the preset kind and lot size.
+func (r *routeVenue) Market(_ context.Context, s string) (venue.Market, error) {
+	return venue.Market{Venue: r.name, Symbol: s, Kind: r.kind, Status: "active", LotSize: r.lot}, nil
+}
+
+// OrderBook returns the preset book, as old as bookAge.
+func (r *routeVenue) OrderBook(_ context.Context, s string, _ int) (venue.OrderBook, error) {
+	return venue.OrderBook{Venue: r.name, Symbol: s, Asks: r.asks, Bids: r.bids, Time: time.Now().Add(-r.bookAge)}, nil
+}
+
+// AccountState returns the preset account for any address.
+func (r *routeVenue) AccountState(_ context.Context, a string) (venue.AccountState, error) {
+	st := r.state
+	st.Account = a
+	return st, r.stateErr
+}
+
+// Quote returns the preset quote.
+func (r *routeVenue) Quote(context.Context, venue.PlaceOrderRequest) (venue.Quote, error) {
+	return r.quote, nil
+}
+
+// PlaceOrder records the order and answers with the preset error or a filled result.
+func (r *routeVenue) PlaceOrder(_ context.Context, req venue.PlaceOrderRequest) (venue.OrderResult, error) {
+	r.placedMu.Lock()
+	defer r.placedMu.Unlock()
+	r.orders = append(r.orders, req)
+	return venue.OrderResult{Venue: r.name, Symbol: req.Symbol, OrderID: "o1", ClientID: req.ClientID, Status: venue.StatusFilled}, r.placeErr
+}
+
+// placedOrders returns the orders placed so far.
+func (r *routeVenue) placedOrders() []venue.PlaceOrderRequest {
+	r.placedMu.Lock()
+	defer r.placedMu.Unlock()
+	return append([]venue.PlaceOrderRequest(nil), r.orders...)
+}
+
+// bookVenue is a routeVenue whose quotes leave fees out, so it names them.
+type bookVenue struct {
+	*routeVenue
+	fees venue.FeeRates
+}
+
+// Fees returns the preset fee rates.
+func (b *bookVenue) Fees(context.Context, string, string) (venue.FeeRates, error) {
+	return b.fees, nil
+}
+
+// funded is a perp account with free collateral and no positions.
+var funded = venue.AccountState{Withdrawable: "1000", Balances: []venue.Balance{{Asset: "USDC", Total: "500", Available: "500"}}}
+
+// perpVenue builds a book venue for a BTC perp with one ask and one bid level.
+func perpVenue(name venue.Name, ask, bid string, fees venue.FeeRates) *bookVenue {
+	return &bookVenue{routeVenue: &routeVenue{
+		fakeClient: &fakeClient{name: name},
+		kind:       venue.Perp,
+		asks:       []venue.Level{{Price: ask, Size: "10"}},
+		bids:       []venue.Level{{Price: bid, Size: "10"}},
+		state:      funded,
+	}, fees: fees}
+}
+
+// newRouteServer starts a test server with the given venues and a user who owns one EVM and one Solana wallet.
+func newRouteServer(t *testing.T, clients ...venue.Client) (*testServer, string) {
+	t.Helper()
+	m := map[venue.Name]venue.Client{}
+	for _, c := range clients {
+		m[c.Name()] = c
+	}
+	srv := newServerWith(t, &fakeClient{name: venue.World}, serverOpts{clients: m})
+	return srv, srv.auth.userToken(t, "router", "0xabc", "SoLaccount")
+}
+
+// routeBody is a routed order body for the given instrument, side and size from both of the test user's wallets.
+func routeBody(instrument, side, size string) string {
+	return `{"instrument":"` + instrument + `","accounts":["0xabc","SoLaccount"],"side":"` + side + `","size":"` + size + `","slippage":"0.01"}`
+}
+
+// TestRouteQuote checks a routed quote prices every venue with its fees, names the best and says why others were left out.
+func TestRouteQuote(t *testing.T) {
+	hl := perpVenue(venue.Hyperliquid, "100.00", "99.90", venue.FeeRates{Venue: "0.00045", App: "0.001"})
+	phx := perpVenue(venue.Phoenix, "100.05", "99.95", venue.FeeRates{Venue: "0.00035", App: "0"})
+	srv, token := newRouteServer(t, hl, phx)
+
+	resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/quote", "", routeBody("BTC-PERP", "buy", "1"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	var q struct {
+		Venue   string `json:"venue"`
+		Symbol  string `json:"symbol"`
+		Options []struct {
+			Venue, Status, Price, AllInPrice, Account string
+			Best                                      bool
+		} `json:"options"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &q))
+	assert.Equal(t, "phoenix", q.Venue)
+	assert.Equal(t, "BTC", q.Symbol)
+	require.Len(t, q.Options, 2)
+	assert.Equal(t, "100.145", q.Options[0].AllInPrice)
+	assert.Equal(t, "0xabc", q.Options[0].Account)
+	assert.Equal(t, "100.0850175", q.Options[1].AllInPrice)
+	assert.Equal(t, "SoLaccount", q.Options[1].Account)
+	assert.True(t, q.Options[1].Best)
+	assert.Empty(t, hl.placedOrders())
+	assert.Empty(t, phx.placedOrders())
+
+	t.Run("a sell picks the best bid after fees", func(t *testing.T) {
+		resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/quote", "", routeBody("BTC-PERP", "sell", "1"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Contains(t, body, `"venue":"phoenix","symbol":"BTC"`)
+	})
+
+	t.Run("an unknown instrument, a spot sell and bad input are refused", func(t *testing.T) {
+		for _, b := range []string{
+			routeBody("TSLA-PERP", "buy", "1"),
+			routeBody("SOL/USDC", "sell", "1"),
+			routeBody("BTC-PERP", "hold", "1"),
+			routeBody("BTC-PERP", "buy", "-1"),
+			`{"instrument":"BTC-PERP","accounts":[],"side":"buy","size":"1"}`,
+			`{"instrument":"BTC-PERP","accounts":["0xabc"],"side":"buy","size":"1","leverage":"5"}`,
+		} {
+			resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/quote", "", b)
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode, b+" "+body)
+		}
+	})
+
+	t.Run("an account the caller does not own is refused before any venue is asked", func(t *testing.T) {
+		other := srv.auth.userToken(t, "other", "0xabc")
+		resp, body := doAs(t, srv, other, http.MethodPost, "/v1/route/quote", "", routeBody("BTC-PERP", "buy", "1"))
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, body)
+	})
+
+	t.Run("instruments are listed", func(t *testing.T) {
+		resp, body := doAs(t, srv, token, http.MethodGet, "/v1/route/instruments", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Contains(t, body, `"id":"BTC-PERP"`)
+		assert.Contains(t, body, `"id":"SOL/USDC"`)
+	})
+
+	t.Run("venue routes still work beside the routed ones", func(t *testing.T) {
+		resp, body := doAs(t, srv, token, http.MethodGet, "/v1/phoenix/markets/BTC", "", "")
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	})
+}
+
+// TestRouteEligibility checks venues the customer cannot use are left out with a code and never chosen.
+func TestRouteEligibility(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(hl, phx *bookVenue)
+		venue  string
+		codes  []string
+	}{
+		{name: "no collateral on the cheaper venue", mutate: func(hl, _ *bookVenue) { hl.state = venue.AccountState{Withdrawable: "0"} }, venue: "phoenix", codes: []string{"no_collateral"}},
+		{name: "no account on a venue", mutate: func(_, phx *bookVenue) { phx.stateErr = venue.ErrNotFound }, venue: "hyperliquid", codes: []string{"no_account"}},
+		{name: "a stale book", mutate: func(hl, _ *bookVenue) { hl.bookAge = time.Minute }, venue: "phoenix", codes: []string{"stale_book"}},
+		{name: "a book too thin for the size", mutate: func(hl, _ *bookVenue) { hl.asks = []venue.Level{{Price: "90", Size: "0.5"}} }, venue: "phoenix", codes: []string{"insufficient_liquidity"}},
+		{name: "a venue that fails to answer", mutate: func(hl, _ *bookVenue) { hl.stateErr = venue.ErrUpstream }, venue: "phoenix", codes: []string{"venue_unavailable"}},
+		{name: "a position keeps the order on its venue", mutate: func(_, phx *bookVenue) {
+			phx.state = venue.AccountState{Withdrawable: "10", Positions: []venue.Position{{Symbol: "BTC", Size: "0.2"}}}
+		}, venue: "phoenix", codes: []string{"position_on_other_venue"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hl := perpVenue(venue.Hyperliquid, "99.00", "98.90", venue.FeeRates{Venue: "0.00045", App: "0"})
+			phx := perpVenue(venue.Phoenix, "100.00", "99.90", venue.FeeRates{Venue: "0.00035", App: "0"})
+			tc.mutate(hl, phx)
+			srv, token := newRouteServer(t, hl, phx)
+			resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/quote", "", routeBody("BTC-PERP", "buy", "1"))
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			assert.Contains(t, body, `"venue":"`+tc.venue+`","symbol":"BTC","options"`)
+			for _, code := range tc.codes {
+				assert.Contains(t, body, `"code":"`+code+`"`)
+			}
+		})
+	}
+
+	t.Run("a venue that is not connected is left out", func(t *testing.T) {
+		phx := perpVenue(venue.Phoenix, "100.00", "99.90", venue.FeeRates{Venue: "0.00035", App: "0"})
+		srv, token := newRouteServer(t, phx)
+		_, body := doAs(t, srv, token, http.MethodPost, "/v1/route/quote", "", routeBody("BTC-PERP", "buy", "1"))
+		assert.Contains(t, body, `"code":"venue_unavailable"`)
+		assert.Contains(t, body, `"venue":"phoenix","symbol":"BTC","options"`)
+	})
+
+	t.Run("no wallet on a venue's chain leaves it out", func(t *testing.T) {
+		hl := perpVenue(venue.Hyperliquid, "99.00", "98.90", venue.FeeRates{Venue: "0.00045", App: "0"})
+		phx := perpVenue(venue.Phoenix, "100.00", "99.90", venue.FeeRates{Venue: "0.00035", App: "0"})
+		srv, token := newRouteServer(t, hl, phx)
+		_, body := doAs(t, srv, token, http.MethodPost, "/v1/route/quote", "", `{"instrument":"BTC-PERP","accounts":["SoLaccount"],"side":"buy","size":"1"}`)
+		assert.Contains(t, body, `"venue":"hyperliquid","symbol":"BTC","status":"excluded","code":"no_account"`)
+		assert.Contains(t, body, `"venue":"phoenix","symbol":"BTC","options"`)
+	})
+}
+
+// TestRouteOrder checks a routed order is placed once on the chosen venue with that venue's symbol, through the same path as venue orders.
+func TestRouteOrder(t *testing.T) {
+	hl := perpVenue(venue.Hyperliquid, "100.00", "99.90", venue.FeeRates{Venue: "0.00045", App: "0.001"})
+	phx := perpVenue(venue.Phoenix, "100.05", "99.95", venue.FeeRates{Venue: "0.00035", App: "0"})
+	srv, token := newRouteServer(t, hl, phx)
+
+	resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/orders", "", routeBody("BTC-PERP", "buy", "0.5"))
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+
+	resp, body = doAs(t, srv, token, http.MethodPost, "/v1/route/orders", "route-1", routeBody("BTC-PERP", "buy", "0.5"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Equal(t, "phoenix", resp.Header.Get(httpapi.VenueHeader))
+	assert.Contains(t, body, `"order":{"venue":"phoenix","symbol":"BTC","orderId":"o1"`)
+	placed := phx.placedOrders()
+	require.Len(t, placed, 1)
+	assert.Equal(t, venue.PlaceOrderRequest{
+		Account: "SoLaccount", Symbol: "BTC", Side: venue.Buy, Type: venue.MarketOrder, Size: "0.5", Slippage: "0.01",
+		ClientID: httpapi.ClientIDFromKey("route-1"),
+	}, placed[0])
+	assert.Empty(t, hl.placedOrders())
+
+	t.Run("a retry with the same key replays without routing again", func(t *testing.T) {
+		phx.asks = []venue.Level{{Price: "200", Size: "10"}}
+		resp, again := doAs(t, srv, token, http.MethodPost, "/v1/route/orders", "route-1", routeBody("BTC-PERP", "buy", "0.5"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, again)
+		assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader))
+		assert.JSONEq(t, body, again)
+		assert.Len(t, phx.placedOrders(), 1)
+		assert.Empty(t, hl.placedOrders())
+	})
+
+	t.Run("no eligible venue places nothing", func(t *testing.T) {
+		hl.state, phx.state = venue.AccountState{Withdrawable: "0"}, venue.AccountState{Withdrawable: "0"}
+		defer func() { hl.state, phx.state = funded, funded }()
+		resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/orders", "route-2", routeBody("BTC-PERP", "buy", "0.5"))
+		require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+		assert.Equal(t, httpapi.CodeNoEligibleVenue, decodeError(t, body).Error.Code)
+		assert.Contains(t, body, "hyperliquid: the customer has no free collateral on this venue")
+		assert.Len(t, phx.placedOrders(), 1)
+	})
+
+	t.Run("the chosen venue's refusal passes through and names the venue", func(t *testing.T) {
+		phx.asks = []venue.Level{{Price: "100.05", Size: "10"}}
+		phx.placeErr = venue.Refusal{Status: http.StatusLocked, Code: "signing_paused", Message: "trading is paused for this business"}
+		defer func() { phx.placeErr = nil }()
+		resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/orders", "route-3", routeBody("BTC-PERP", "buy", "0.5"))
+		require.Equal(t, http.StatusLocked, resp.StatusCode, body)
+		assert.Equal(t, "phoenix", resp.Header.Get(httpapi.VenueHeader))
+		assert.Equal(t, "signing_paused", decodeError(t, body).Error.Code)
+		assert.Empty(t, hl.placedOrders())
+	})
+}
+
+// TestRouteSpotBuy checks a spot buy spends USDC: Jupiter's quote is taken as all-in and Hyperliquid's book buys whole lots.
+func TestRouteSpotBuy(t *testing.T) {
+	jup := &routeVenue{
+		fakeClient: &fakeClient{name: venue.Jupiter},
+		kind:       venue.Spot,
+		state:      funded,
+		quote:      venue.Quote{Venue: venue.Jupiter, Symbol: "SOL/USDC", Side: venue.Buy, InAmount: "100", OutAmount: "0.99", Price: "101.0101010101", FeeBps: 10},
+	}
+	hl := &bookVenue{routeVenue: &routeVenue{
+		fakeClient: &fakeClient{name: venue.Hyperliquid},
+		kind:       venue.Spot,
+		lot:        "0.001",
+		asks:       []venue.Level{{Price: "100", Size: "0.5"}, {Price: "100.5", Size: "5"}},
+		state:      funded,
+	}, fees: venue.FeeRates{Venue: "0.0007", App: "0.001"}}
+	srv, token := newRouteServer(t, jup, hl)
+
+	resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/orders", "spot-1", routeBody("SOL/USDC", "buy", "100"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Equal(t, "hyperliquid", resp.Header.Get(httpapi.VenueHeader))
+	assert.Contains(t, body, `"venue":"jupiter","symbol":"SOL/USDC","account":"SoLaccount","status":"quoted","size":"100","price":"101.0101010101","venueFeeRate":"0","appFeeRate":"0.001","feesInPrice":true,"allInPrice":"101.0101010101"`)
+	placed := hl.placedOrders()
+	require.Len(t, placed, 1)
+	assert.Equal(t, "USOL/USDC", placed[0].Symbol)
+	assert.Equal(t, "0.997", placed[0].Size)
+	assert.Equal(t, "0xabc", placed[0].Account)
+	assert.Empty(t, jup.placedOrders())
+
+	t.Run("too little USDC on a venue leaves it out", func(t *testing.T) {
+		hl.state = venue.AccountState{Balances: []venue.Balance{{Asset: "USDC", Total: "50", Available: "50"}}}
+		defer func() { hl.state = funded }()
+		resp, body := doAs(t, srv, token, http.MethodPost, "/v1/route/quote", "", routeBody("SOL/USDC", "buy", "100"))
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Contains(t, body, `"code":"insufficient_balance"`)
+		assert.Contains(t, body, `"venue":"jupiter","symbol":"SOL/USDC","options"`)
 	})
 }
