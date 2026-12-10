@@ -1,8 +1,34 @@
 # ultrafinance-routing-service
 
-Trading-terminal backend that routes market data, account queries and order flow to World (world.xyz), Phoenix (phoenix.trade), Hyperliquid Jupiter (jup.ag spot swaps on Solana, including xStocks) and Jupiter prediction markets (`jupiter_pm`) behind one REST API.
+One REST and WebSocket API that routes market data, account reads and orders to every trading venue UltraFinance supports.
 
-## Run
+## About the Project
+
+Each venue speaks its own protocol. Routing hides that behind one set of endpoints, so a business places a Hyperliquid perp, a Jupiter swap and a World prediction trade the same way.
+
+It covers World (world.xyz), Phoenix (phoenix.trade), Hyperliquid, Jupiter (jup.ag spot swaps on Solana, including xStocks) and Jupiter prediction markets (`jupiter_pm`). Routing never holds keys: Hyperliquid orders are signed by the wallet service, and Solana orders by a Solana signer.
+
+Built with Go, Gin, Postgres 18 and Redis.
+
+## Features
+
+- **One API for every venue.** Markets, order books, trades, candles, tickers, accounts, quotes and orders share the same paths under `/v1/{venue}/...`.
+- **Live streams.** One WebSocket at `/v1/ws` carries market and account channels.
+- **Replay-safe writes.** Orders and cancels take an `Idempotency-Key`, so a retry never places a second order.
+- **Account checks before any venue call.** A caller acts only on wallets its token names, or as a trusted service.
+- **Upstream failover.** Each venue can list several endpoints, and reads fail over between them.
+- **Generated API reference.** The service serves its OpenAPI spec and a reference page at `/docs`.
+
+## Getting Started
+
+### Prerequisites
+
+- Go 1.27.4 or later
+- Postgres 18
+- Redis, for shared rate limits and lockouts (optional locally)
+- [`ultrafinance-kit`](https://github.com/EntrypointLabs/ultrafinance-kit) checked out in the same parent folder; `go.mod` points at `../ultrafinance-kit`
+
+### Installation
 
 ```sh
 cp .env.example .env
@@ -15,7 +41,9 @@ Routing has its own Postgres database, separate from the business database the w
 
 `AUTH_USER_ISSUER`, `AUTH_USER_JWKS_URL`, `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_DB` and `REDIS_BUSINESS_ADDRS` have no default and must be set, and so must `IDEMPOTENCY_HASH_KEY` with `GIN_MODE=release`, the default (with `GIN_MODE=debug` an empty one only logs a warning). Locally, `IDEMPOTENCY_ALLOW_MEMORY=true` with `GIN_MODE=debug` stands in for Redis by counting rate limits in process memory; Postgres is always needed. Startup fetches every configured JWKS and fails fast if any is unreachable. Signers are unconfigured by default, so write endpoints return `503` until one is wired in: Hyperliquid writes need `WALLET_URL` (see [Hyperliquid signing](#hyperliquid-signing)), Solana venues a Solana signer.
 
-## API docs
+## Usage
+
+### API Docs
 
 ```sh
 make init   # installs the pinned swag, gofumpt, goimports and gci into $(go env GOPATH)/bin
@@ -24,7 +52,7 @@ make docs   # regenerates docs/docs.go and docs/swagger.yaml from the handler an
 
 The running service serves the API reference at `/docs` and the spec at `/docs/openapi.json`. Both are public. Run `make docs` (or `make format`, which runs it first) after changing a route or its annotations.
 
-## REST endpoints
+### REST Endpoints
 
 `{venue}` is one of `world`, `phoenix`, `hyperliquid`, `jupiter`, `jupiter_pm`. Symbols may contain `:` or `-`; URL-encode them (`xyz%3ATSLA`). Prices and sizes are decimal strings.
 
@@ -65,7 +93,7 @@ A routed request names the instrument, the customer's wallets (`accounts`, one p
 
 `POST /v1/route/orders` places a market order on the chosen venue through the same code as `POST /v1/{venue}/orders`: the wallet signing gate, agent limits and idempotency all apply, and the `Idempotency-Key` replay returns the first answer without routing again. One venue takes the whole order; nothing is split, and a refusal is not retried elsewhere. A Hyperliquid spot buy carries the base units `size` USDC bought on the book, rounded down to a lot, so it may spend up to `slippage` more.
 
-### Authentication
+#### Authentication
 
 Every route except `/healthz` and `/docs` requires `Authorization: Bearer <jwt>` whose audience includes `AUTH_AUDIENCE`. User tokens are verified against `AUTH_USER_ISSUER`'s JWKS with the signing methods in `AUTH_USER_ALGORITHMS` (EdDSA and ES256 by default, for the local dev issuer); service tokens against the issuers in `AUTH_SERVICE_ISSUERS`, ML-DSA-65 only. A missing, malformed, expired or wrong-audience token returns `401`.
 
@@ -73,7 +101,7 @@ In production the user issuer is the Stytch staff project: `AUTH_USER_ISSUER=sty
 
 Routes marked "token + account" also require the principal to be allowed to act on the account named in the path or in the body's `account` field: a user must carry that wallet in its `wallets` claim (EVM addresses compare case-insensitively), and a service must be listed in `AUTH_TRUSTED_SERVICE_ISSUERS`. Anything else returns `403` before any venue is called. Market data needs a valid token only.
 
-#### API keys
+##### API Keys
 
 A business's API key works in place of a JWT: `Authorization: Bearer uf_sk_live_...` (secret), `uf_pk_live_...` (publishable) or a test key (`uf_sk_test_...`). Any bearer token kit `apikey.KeyIDOf` recognises is an API key; everything else takes the JWT path above, unchanged. The key is checked with `POST {VENDORING_URL}/internal/v1/api-keys/verify` (body `token`, `ip`, `origin`, `bundle_id`; this service's own token with the `vendoring:read` scope), so expiry, revocation and the app's and key's address and website lists all apply. Answers are cached in process by sha256 of token, client IP, `Origin` and `X-UF-Bundle-Id`: 30 seconds for an accepted key, 5 seconds for a refused one. Then:
 
@@ -95,7 +123,7 @@ A publishable key keeps only the read permissions it may hold (`markets:read`). 
 | `403` | `forbidden` | the account is not one of the business's customers' wallets |
 | `503` | `auth_unavailable` | vendoring or the wallet could not answer, or `VENDORING_URL` / `WALLET_URL` is not set; never let through |
 
-### Rate limiting
+#### Rate Limiting
 
 Each principal (token issuer and subject, or `apikey|<app_id>` for an API key) gets `RATE_LIMIT_RPS` requests per second with bursts up to `RATE_LIMIT_BURST`; `/healthz` and `/docs` are limited per client IP. Over the limit the response is `429` with `Retry-After`. Limits are counted on the business Redis so every replica shares one allowance; while Redis is down they are counted in the `limit_counter` table in routing's own Postgres database instead, `/healthz` answers `{"status":"degraded"}` and an error is logged about once a minute. If Postgres is down too the request gets `503`; a limit is never skipped. The client IP is the TCP peer unless `TRUSTED_PROXIES` lists the proxies whose forwarded-for headers may be trusted.
 
@@ -111,7 +139,7 @@ On Jupiter prediction markets (`jupiter_pm`), markets have World's shape: each b
 
 On Hyperliquid, `leverage` on an order (a whole number up to the market's maximum) is set on the account's position in that market first, keeping cross or isolated margin; nothing extra is sent when it already matches. `type: stop` with `triggerPrice` places a stop (a stop limit with `price`, a stop market without), and `PATCH /orders` changes an open order's price, size or trigger price in place. Builder-deployed perps such as `xyz:TSLA` are listed and traded by that symbol.
 
-### Market listing
+#### Market Listing
 
 `GET /v1/{venue}/markets` is what the vendoring sync reads to mirror each venue's markets. Any valid user or service token passes, so a service token holding only a read scope is enough. Markets are sorted by symbol; without `limit` the whole list comes back, and with `limit` (1 to `PAGE_MAX_LIMIT`) at most that many come back after `cursor`, with the next page's cursor in the `X-Next-Cursor` header (absent on the last page). Each market carries:
 
@@ -126,7 +154,7 @@ On Hyperliquid, `leverage` on an order (a whole number up to the market's maximu
 
 A figure the venue does not give is `null`, never `0`. Status mapping: Hyperliquid delisted is `closed`; Phoenix `active` and `postOnly` are `active` and `uninitialized`, `paused`, `closed` and `tombstoned` are `closed`; World `active` is `active`, `determined`, `disputed`, `amended`, `finalized` and `settled` are `resolved`, anything else is `closed`; a Jupiter token that may not trade because the live catalog is too old is `closed`, and a halted xStock carries `extra.tradingHalted`. If Phoenix's stats call fails the markets are still listed, with null figures.
 
-### Hyperliquid signing
+#### Hyperliquid Signing
 
 Customers trade from their own Privy wallet, which only the wallet service can use; this service holds no keys and creates no agent keys. For every Hyperliquid action it:
 
@@ -156,14 +184,13 @@ Release this service together with the wallet, after it: vendoring migrations, w
 
 When `clientId` is omitted on `POST /orders`, it is derived from the `Idempotency-Key` as `0x` followed by the first 16 bytes of `sha256(key)` in hex. A replay after a restart therefore carries the same client ID, so venues that dedupe on it (Hyperliquid `cloid`) reject the duplicate.
 
-
 Every response carries an `X-Request-ID` header, echoing the request's own when it is at most 64 characters of `[A-Za-z0-9._-]`. Responses of `GZIP_THRESHOLD_BYTES` or more are gzip-compressed for clients that send `Accept-Encoding: gzip`.
 
-### Solana signing
+#### Solana Signing
 
 Jupiter, Jupiter prediction market (venue `jupiter_pm`), World and Phoenix transactions are signed through `POST {WALLET_URL}/internal/v1/apps/{app_id}/customers/{customer_id}/solana/sign`, which checks each order against the business's market rules. Besides the transaction, the body names the order: `market` is our market symbol, the same one used in `/v1/{venue}/markets/{symbol}` (Jupiter `NVDAx/USDC`, World and Jupiter prediction markets the outcome symbol such as `POLY-559661:YES`, Phoenix the perp symbol), so the vendoring catalog's `market.symbol` must hold exactly that text for the venue. A Jupiter, Jupiter prediction market or World buy sends `notional_usdc` as the USDC (or CASH) it spends, a sell `"0"`; a Phoenix order sends `leverage`, plus `reduce_only: true` when it only closes. Cancels and collateral moves send none of these.
 
-#### Trading policy and agent allowances
+##### Trading Policy and Agent Allowances
 
 A quote or a new order sent with an API key is checked before anything is priced, counted or sent. The customer's side comes with the wallet's account answer above (`tier`, `country` and `trading`, cached with it); the agent's side comes with the key check (`agent_order_limit_usd`, `agent_max_leverage`, `agent_allowed_markets`, `agent_access`). A wallet or vendoring answer without these fields means no policy. Login tokens are not checked.
 
@@ -183,11 +210,11 @@ An order that only closes a position, `reduceOnly` or a sell of spot or predicti
 
 A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit, the daily limit and copied volume.
 
-#### Copied orders
+##### Copied Orders
 
 An order may still carry `"copyOf": {...}` from older clients; it is accepted and ignored. Copied volume is counted by the vendoring service's copy trading engine from its own copied orders. The `copy_order` table stays in the schema but nothing writes to it any more.
 
-#### Service reads
+##### Service Reads
 
 One read for other UltraFinance services. It needs a service token; an API key or a user token gets `403 forbidden`.
 
@@ -197,7 +224,7 @@ One read for other UltraFinance services. It needs a service token; an API key o
 {"day": "2026-12-09", "items": [{"agent_id": "0193f6a2-0000-7000-8000-000000000001", "spent_usd": "12.50"}]}
 ```
 
-### Errors
+#### Errors
 
 Errors are `{"error": {"code": "...", "message": "..."}, "requestId": "..."}`. The `401` and `403` returned by the token check itself are `{"error": "unauthorized"}` and `{"error": "forbidden"}`.
 
@@ -224,7 +251,7 @@ Errors are `{"error": {"code": "...", "message": "..."}, "requestId": "..."}`. T
 
 Every `5xx` body carries only the generic status text as its message, plus the code and the `requestId`; the one exception is a `503` the wallet wrote for the caller, which keeps its message. The full error, which can contain upstream URLs or raw venue bodies, is logged server-side under the same `requestId`. No message, at any status, names an upstream URL or path, and a venue's own error codes are never passed through.
 
-### Unknown outcomes (`202`)
+#### Unknown Outcomes (`202`)
 
 A write that was submitted but whose outcome cannot be determined returns `202` with:
 
@@ -234,11 +261,11 @@ A write that was submitted but whose outcome cannot be determined returns `202` 
 
 Do not retry it. Reconcile by querying open orders, history or fills. A Solana transaction that was sent but not yet confirmed is not unknown: it returns `200` with an order result whose `status` is `pending` and whose `txId` is set.
 
-### Cancel all
+#### Cancel All
 
 If some legs of a cancel-all succeed and others fail, the response is `207` with `{"results": [...], "errors": [{"status": 422, "error": {"code": "rejected", "message": "..."}}], "requestId": "..."}`. Per-leg `5xx` errors are redacted the same way. If nothing succeeded, the normal error status is returned.
 
-### Idempotency
+#### Idempotency
 
 `POST /orders`, `DELETE /orders` and `DELETE /accounts/{account}/orders` require an `Idempotency-Key` header of at most 255 bytes (`400` without it); their bodies are capped at 1 MiB (`413`). `POST /quote` does not. The check runs after authentication, and keys are scoped by principal (token issuer and subject), method and request path including the query, so the same key from two principals, or for two different paths, never collides. Keys live in the `idempotency_key` table in routing's own Postgres database for `IDEMPOTENCY_TTL`, so every replica shares them and they keep working while Redis is down; a running request holds its key for `IDEMPOTENCY_LOCK`, so a key whose server died frees up after that. One principal may hold at most `IDEMPOTENCY_MAX_KEYS_PER_CALLER` live keys, counted in Postgres; past that its new keys get `503` until some expire or are released, while replays of its existing keys still answer. Requests racing for a principal's last slot may each get one, so the cap can be passed by the number running at once. Stored request fingerprints are keyed with `IDEMPOTENCY_HASH_KEY`.
 
@@ -252,11 +279,11 @@ If some legs of a cancel-all succeed and others fail, the response is `207` with
 - `202` locks the key as unknown: replays return the same `202`. Reconcile, then retry with a new key.
 - If the handler panics, the key is locked as unknown and replays return `500` with code `outcome_unknown`.
 
-### Timeouts
+#### Timeouts
 
 Read routes and `/quote` are cut off after `REQUEST_TIMEOUT` with `504`. Write routes are exempt: the venue call runs detached from the client connection, so a client disconnect does not cancel an order in flight, and is bounded by `WRITE_TIMEOUT` instead. `HTTP_WRITE_TIMEOUT` must exceed both, and `SHUTDOWN_TIMEOUT` must be at least `REQUEST_TIMEOUT` + `SOLANA_CONFIRM_TIMEOUT` and at least `WRITE_TIMEOUT`, so in-flight writes finish on shutdown. Startup fails if these do not hold, or if any venue config (for example `HYPERLIQUID_API_URL`) fails validation.
 
-## WebSocket
+### WebSocket
 
 `GET /v1/ws` upgrades to a WebSocket that pushes the same data as the REST reads. Frames are JSON text.
 
@@ -291,11 +318,11 @@ Read routes and `/quote` are cut off after `REQUEST_TIMEOUT` with `504`. Write r
 
 **Limits**: `STREAM_MAX_SUBSCRIPTIONS` (50) per connection; `STREAM_MAX_CONNECTIONS_PER_PRINCIPAL` (10) per caller (`429` on the upgrade, or close `1013` after first-frame sign-in); `STREAM_MAX_CONNECTIONS` per replica (`503`); client frames up to `STREAM_READ_LIMIT_BYTES` (close `1009` past it). The server pings every `STREAM_PING_INTERVAL` (20s) and closes a client that does not answer within `STREAM_WRITE_TIMEOUT`. Each client has a send queue of `STREAM_SEND_BUFFER` frames; a client that lets it fill is closed with `1008` rather than buffered. On shutdown every client gets `1001`. The upgrade is rate limited per client IP like every route.
 
-## Environment
+### Environment
 
 Every variable has a default except `AUTH_USER_ISSUER` and `AUTH_USER_JWKS_URL`. `.env.example` lists exactly these variables and a test keeps the two in sync.
 
-### Upstream failover
+#### Upstream Failover
 
 Each upstream (Solana RPC, World markets API, World order API, Phoenix API, Hyperliquid API, Jupiter API, Jupiter prediction market API) has a `*_URL` primary and a `*_FALLBACK_URLS` list that defaults to the public endpoint. When the primary is unset, unreachable or answers `429`, `502`, `503` or `504`, the request moves to the next endpoint, and a failed endpoint is skipped for `UPSTREAM_COOLDOWN`. `HTTP_CLIENT_TIMEOUT` bounds the whole attempt across endpoints. Reads are additionally cut off per endpoint after `UPSTREAM_ATTEMPT_TIMEOUT`, so a primary that accepts the connection and then hangs fails over within the same request; writes are not, so an order is never cut off mid-flight. An empty `*_FALLBACK_URLS` falls back to the public default; to run without a public fallback, set it to the primary. `WORLD_MARKETS_FALLBACK_URLS` has no default, because the public World proxy never receives the key; it is `WORLD_PUBLIC_MARKETS_URL`, used only without a key.
 
@@ -305,7 +332,7 @@ Each upstream (Solana RPC, World markets API, World order API, Phoenix API, Hype
 - Writes (`sendTransaction`, Hyperliquid `/exchange`, Phoenix instruction builders) fail over only when the request was never written to the previous endpoint, so an order is never submitted twice.
 - On Hyperliquid, every endpoint host must appear in exactly one of `HYPERLIQUID_MAINNET_HOSTS` or `HYPERLIQUID_TESTNET_HOSTS`, and all endpoints must be on the same network; the network used for signing is derived from them. To use testnet, set both `HYPERLIQUID_API_URL` and `HYPERLIQUID_API_FALLBACK_URLS` to testnet hosts. Add private or provider nodes to the matching host list.
 
-### Server
+#### Server
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -344,7 +371,7 @@ Each upstream (Solana RPC, World markets API, World order API, Phoenix API, Hype
 | `IDEMPOTENCY_HASH_KEY` | (empty) | secret keying stored request fingerprints; required with `GIN_MODE=release` (startup is refused without it), only warned about with `GIN_MODE=debug` |
 | `IDEMPOTENCY_ALLOW_MEMORY` | `false` | local development only: count rate limits in process memory when `REDIS_BUSINESS_ADDRS` is empty; refused with `GIN_MODE=release` |
 
-### Postgres
+#### Postgres
 
 Routing's own Postgres 18 database, not the business database the wallet and vendoring services share, with TLS through the kit (`pqtls`). Its `idempotency_key` and `limit_counter` tables are created by routing's own migrations (`make migrate`); `POSTGRES_USER` is routing's own user on that database.
 
@@ -360,7 +387,7 @@ Routing's own Postgres 18 database, not the business database the wallet and ven
 | `POSTGRES_MAX_IDLE_CONNS` | `10` |  |
 | `POSTGRES_LOG_QUERIES` | `false` |  |
 
-### Redis
+#### Redis
 
 Two separate instances, each with its own settings. Business counts rate limits, shared by every replica, with Postgres as the source of truth behind it, and is required unless `IDEMPOTENCY_ALLOW_MEMORY` is set; data is reserved for upcoming websocket and market-data caching, never business state: its settings are parsed but routing does not connect to it yet, and venue catalogs are cached in process for now. Keys are namespaced by `SERVICE_NAME`.
 
@@ -377,7 +404,7 @@ Two separate instances, each with its own settings. Business counts rate limits,
 | `REDIS_DATA_DB` | `0` |  |
 | `REDIS_DATA_TLS` | `false` |  |
 
-### Auth
+#### Auth
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -391,7 +418,7 @@ Two separate instances, each with its own settings. Business counts rate limits,
 | `AUTH_SIGNING_KEY` | (empty) | ML-DSA-65 key (base64 32-byte seed or PKCS #8 PEM) for this service's own service tokens; required with `WALLET_URL` or `VENDORING_URL`. Generate it with `go run github.com/EntrypointLabs/ultrafinance-kit/cmd/authkey ultrafinance-routing-service` |
 | `AUTH_SIGNING_KEY_ID` | (empty) | key id published in the JWKS; set together with `AUTH_SIGNING_KEY` |
 
-### Wallet
+#### Wallet
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -401,7 +428,7 @@ Two separate instances, each with its own settings. Business counts rate limits,
 | `WALLET_RETRIES` | `2` | resends after a network error or `5xx`, 0 to 5 |
 | `WALLET_RETRY_BACKOFF` | `200ms` | wait before the first resend, doubling each time up to 5s |
 
-### Vendoring
+#### Vendoring
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -411,7 +438,7 @@ Two separate instances, each with its own settings. Business counts rate limits,
 
 API keys also need `WALLET_URL` to act on accounts; without it account routes answer an API key `503`.
 
-### Solana
+#### Solana
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -423,7 +450,7 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | `SOLANA_MAX_TOKEN_ACCOUNTS` | `2000` |  |
 | `SOLANA_MAX_RESPONSE_BYTES` | `8388608` |  |
 
-### World
+#### World
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -449,7 +476,7 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | `WORLD_MAX_SOL_SPEND_LAMPORTS` | `50000000` |  |
 | `WORLD_HTTP_TIMEOUT` | `10s` |  |
 
-### Phoenix
+#### Phoenix
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -465,7 +492,7 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | `PHOENIX_MAX_SOL_SPEND_LAMPORTS` | `50000000` |  |
 | `PHOENIX_MAX_RESPONSE_BYTES` | `33554432` |  |
 
-### Jupiter
+#### Jupiter
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -494,7 +521,7 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | `JUPITER_MULTIPLIER_TTL` | `30s` | how long xStock multipliers read from chain are reused; they are reread as soon as a scheduled change takes effect |
 | `JUPITER_MULTIPLIER_PAUSE` | `15m` | xStock trades and quotes are refused from this long before to this long after a scheduled multiplier change |
 
-### Jupiter prediction markets
+#### Jupiter Prediction Markets
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -512,7 +539,7 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | `JUPITER_PM_MAX_SOL_SPEND_LAMPORTS` | `50000000` |  |
 | `JUPITER_PM_HTTP_TIMEOUT` | `10s` |  |
 
-### Hyperliquid
+#### Hyperliquid
 
 | Variable | Default | Notes |
 | --- | --- | --- |
@@ -527,7 +554,7 @@ API keys also need `WALLET_URL` to act on accounts; without it account routes an
 | `HYPERLIQUID_DEFAULT_CANDLE_INTERVAL` | `1m` | used when a candle request has no interval |
 | `HYPERLIQUID_CANDLE_LOOKBACK` | `24h` | used when a candle request has no start time |
 
-### Stream
+#### Stream
 
 The WebSocket at `/v1/ws`; see [WebSocket](#websocket). Pollers are shared by every connection on a replica.
 
@@ -548,3 +575,24 @@ The WebSocket at `/v1/ws`; see [WebSocket](#websocket). Pollers are shared by ev
 | `STREAM_MAX_SUBSCRIPTIONS` | `50` | per connection |
 | `STREAM_MAX_CONNECTIONS_PER_PRINCIPAL` | `10` | per caller (`apikey\|<app_id>` or JWT issuer and subject), per replica |
 | `STREAM_MAX_CONNECTIONS` | `10000` | per replica, signed in or not |
+
+## Contributing
+
+This is a private EntrypointLabs repository and does not take outside contributions.
+
+Team members push to `main` only after the checks CI runs pass locally. Run them from this folder, with `ultrafinance-kit` beside it:
+
+```sh
+make swagger                 # docs/ must be unchanged afterwards
+go build ./...
+go vet ./...
+POSTGRES_TEST_DSN='postgres://postgres:postgres@127.0.0.1:55432/postgres?sslmode=disable' go test -count=1 -p 1 ./...
+go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+(cd .. && docker build -f ultrafinance-routing-service/Dockerfile -t ultrafinance-routing-service:ci .)
+```
+
+## License
+
+Proprietary. Copyright (c) 2026 EntrypointLabs. All rights reserved.
+
+UltraFinance is a commercial product. You may not copy, modify, distribute or reuse this code, in whole or in part, without written permission from EntrypointLabs. See [LICENSE](LICENSE) for the full terms.
