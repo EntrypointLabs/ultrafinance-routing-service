@@ -208,11 +208,11 @@ An order that only closes a position, `reduceOnly` or a sell of spot or predicti
 | `403` | `agent_order_limit_exceeded` | orders only: the order is priced above the agent's per-order limit |
 | `403` | `agent_daily_limit_exceeded` | orders only: the order would take the agent's UTC day past its daily limit |
 
-A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit, the daily limit and copied volume.
+A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit and the daily limit.
 
 ##### Copied Orders
 
-An order may still carry `"copyOf": {...}` from older clients; it is accepted and ignored. Copied volume is counted by the vendoring service's copy trading engine from its own copied orders. The `copy_order` table stays in the schema but nothing writes to it any more.
+Orders carry no copy marker. Copied volume is counted by the vendoring service's copy trading engine from its own copied orders. The old `copyOf` field is gone: an order that still sends it is refused with `400 bad_request` like any unknown field, and the unused `copy_order` table is dropped.
 
 ##### Service Reads
 

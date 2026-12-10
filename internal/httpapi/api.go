@@ -879,7 +879,7 @@ func (a *API) quote(c *gin.Context) {
 	})(c)
 }
 
-// placeOrder checks and sends a new order, using the request key as the order ID when none is given; an API key's order passes its trading policy and its agent's limits first, and a copied order is recorded.
+// placeOrder checks and sends a new order, using the request key as the order ID when none is given; an API key's order passes its trading policy and its agent's limits first.
 // @Summary Place an order
 // @Description Sends an order to the venue.
 // @Description
@@ -895,7 +895,6 @@ func (a *API) quote(c *gin.Context) {
 // @Description | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
 // @Description | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
 // @Description | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
-// @Description | `copyOf` | Optional. Accepted for older clients and ignored; copied volume is counted by the copy trading engine. |
 // @Description
 // @Description - Decimal strings have up to 20 whole digits and 18 decimal places.
 // @Description - Unknown fields in the body answer `400` `bad_request`.

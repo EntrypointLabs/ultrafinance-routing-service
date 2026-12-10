@@ -334,13 +334,6 @@ definitions:
           $ref: '#/definitions/venue.TimeInForce'
         type: array
     type: object
-  venue.CopyOf:
-    properties:
-      leaderOrderId:
-        type: string
-      traderId:
-        type: string
-    type: object
   venue.Fill:
     properties:
       fee:
@@ -547,8 +540,6 @@ definitions:
         type: string
       clientId:
         type: string
-      copyOf:
-        $ref: '#/definitions/venue.CopyOf'
       leverage:
         type: string
       price:
@@ -2389,7 +2380,6 @@ paths:
         | `tif` | Optional. `gtc` (good till cancelled), `ioc` (immediate or cancel) or `alo` (add liquidity only). |
         | `leverage`, `slippage`, `takeProfit`, `stopLoss` | Optional positive decimal strings. On Hyperliquid, `leverage` is a whole number; the account's leverage on that market is set to it first, keeping its cross or isolated margin. |
         | `reduceOnly` | Optional. When `true`, the order can only shrink a position. |
-        | `copyOf` | Optional. Accepted for older clients and ignored; copied volume is counted by the copy trading engine. |
 
         - Decimal strings have up to 20 whole digits and 18 decimal places.
         - Unknown fields in the body answer `400` `bad_request`.

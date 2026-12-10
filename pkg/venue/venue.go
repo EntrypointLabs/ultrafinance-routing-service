@@ -289,13 +289,6 @@ type PlaceOrderRequest struct {
 	TakeProfit   string      `json:"takeProfit,omitempty"`
 	StopLoss     string      `json:"stopLoss,omitempty"`
 	ClientID     string      `json:"clientId,omitempty"`
-	CopyOf       *CopyOf     `json:"copyOf,omitempty"`
-}
-
-// CopyOf is an older way to mark an order as a copy of a followed trader's order; it is accepted and ignored, since the copy trading engine counts copied volume.
-type CopyOf struct {
-	TraderID      string `json:"traderId"`
-	LeaderOrderID string `json:"leaderOrderId"`
 }
 
 // DefaultLeverager is a venue that applies a leverage of its own to an order that names none, and says which.

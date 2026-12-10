@@ -276,7 +276,7 @@ Package `internal/config`. `Load` fills every section (server, auth, upstream fa
 - There are two Redis instances. Business Redis (`REDIS_BUSINESS_*`) counts rate limits first and is required unless `IDEMPOTENCY_ALLOW_MEMORY` opts into in-process limits outside `GIN_MODE` release. Data Redis (`REDIS_DATA_*`) is reserved for websocket and market-data caching, never business state; it is parsed but not connected yet, and venue catalogs are cached in process.
 - `GIN_MODE` release refuses to start without `IDEMPOTENCY_HASH_KEY`.
 
-## Trading policy, agent allowances and copied volume
+## Trading policy and agent allowances
 
 Files `policy.go`, `spend.go` and `internal.go` in `internal/httpapi`, package `internal/spend`.
 
@@ -287,7 +287,7 @@ Files `policy.go`, `spend.go` and `internal.go` in `internal/httpapi`, package `
 - The MCP channel is told apart by `X-UF-Channel-Token`. `Guards.Channel`, built in `NewGuards` from the same `auth.Verifier` and audience as the login guard, marks the request when the header holds a valid service-kind token for this service; the policy check reads the mark. `apikey.Row.AllowsChannel` from the kit decides, so vendoring and routing share one rule.
 - Leverage: the policy cap is the lowest of the customer's `max_leverage` (the wallet has already taken the lower of the app's and the tier's), the cap of the market's asset class (`marketclass.Of` with the symbol and the venue's own class name from the market's `extra.assetClass`, which wins when the venue gives one, so a Phoenix stock perp gets the stocks cap) and the venue market's `MaxLeverage`. A venue that applies a leverage of its own to an order naming none says so through the optional `venue.DefaultLeverager`; only Phoenix implements it (`PHOENIX_MAX_LEVERAGE`), so `httpapi` names no venue. With no policy cap and no agent cap, leverage is left to the venue as before.
 - `priceOrder` prices an order once with the venue's `SpendUSD`, only when an agent limit needs the figure, and `reserveSpend` reuses it. Nothing is priced when the policy refuses, and nothing is reserved when the per-order limit refuses.
-- `copyOf` on an order is accepted and ignored: copied volume comes from the vendoring copy trading engine alone, so routing no longer records copied orders.
+- Orders have no `copyOf` field any more; copied volume comes from the vendoring copy trading engine alone. An order that still sends it answers `400` as an unknown field.
 - The service reads under `/v1/internal` sit behind the normal login guard plus `requireService` (claims kind service). They are left out of the public API reference. `spend.Store.SpentToday` is one query on `agent_spend_day`.
 
 ## Idempotency
@@ -296,6 +296,6 @@ Package `internal/idempotency`. Write routes use the kit's Postgres key store on
 
 ## Database and migrations
 
-Package `migrations`. Every `.sql` file is embedded at build time and applied by the bun migrator in file name order, once per database, by the `migrate` command and by `internal/testdb`. Files are named `<14 digit timestamp>_<name>.up.sql`; to change the schema add a new file, never edit an applied one. The tables live in routing's own database: `idempotency_key` and `limit_counter` (rate limits while the business Redis is down), with the same schema as the vendoring service's copies, `agent_spend_day` and `agent_spend_order` (agent daily limits) and `copy_order` (copied orders, no longer written; kept so no data is dropped).
+Package `migrations`. Every `.sql` file is embedded at build time and applied by the bun migrator in file name order, once per database, by the `migrate` command and by `internal/testdb`. Files are named `<14 digit timestamp>_<name>.up.sql`; to change the schema add a new file, never edit an applied one. The tables live in routing's own database: `idempotency_key` and `limit_counter` (rate limits while the business Redis is down), with the same schema as the vendoring service's copies, `agent_spend_day` and `agent_spend_order` (agent daily limits). `copy_order` (copied orders) was dropped by `20261211000000_drop_copy_order` once orders lost `copyOf`.
 
 `internal/testdb` gives each test its own database on the server in `POSTGRES_TEST_DSN`, built from these migrations alone and dropped when the test ends. Without the variable the test is skipped. It is for tests only.

@@ -2486,17 +2486,15 @@ func TestTradingPolicy(t *testing.T) {
 	})
 }
 
-// TestCopyOfIgnored checks an order that still sends copyOf is placed like any other order, once however often it is retried, and is not priced for it.
-func TestCopyOfIgnored(t *testing.T) {
+// TestCopyOfRefused checks an order that still sends the removed copyOf field is refused as an unknown field and never placed.
+func TestCopyOfRefused(t *testing.T) {
 	body := orderFor("acct1", "buy", `,"copyOf":{"traderId":"0193f6a2-0000-7000-8000-0000000000aa","leaderOrderId":"lead-1"}`)
 	fc := &fakeClient{name: venue.Phoenix, kind: venue.Perp}
 	srv := newStoreServer(t, fc, nil)
-	for range 2 {
-		resp, out := doAs(t, srv, liveKey, http.MethodPost, "/v1/phoenix/orders", "copy-1", body)
-		require.Equal(t, http.StatusOK, resp.StatusCode, out)
-	}
-	assert.EqualValues(t, 1, fc.placed.Load())
-	assert.EqualValues(t, 0, fc.priced.Load())
+	resp, out := doAs(t, srv, liveKey, http.MethodPost, "/v1/phoenix/orders", "copy-1", body)
+	requireCode(t, resp, out, http.StatusBadRequest, httperror.CodeBadRequest)
+	assert.Contains(t, out, "copyOf")
+	assert.Zero(t, fc.placed.Load())
 }
 
 // TestInternalReads checks the agent spend read answers service tokens only, validates its input, reports today's spending per agent with unknown agents left out, and answers 503 without its store; copied volume is no longer read here.
