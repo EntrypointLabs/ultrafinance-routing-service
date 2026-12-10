@@ -1926,6 +1926,7 @@ type fakeCatalog struct {
 	search   map[string]map[string]any
 	xstocks  []map[string]any
 	fail     atomic.Bool
+	tagCalls atomic.Int32
 	searched []string
 }
 
@@ -1933,6 +1934,7 @@ type fakeCatalog struct {
 func (f *fakeCatalog) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/tokens/v2/tag", func(w http.ResponseWriter, r *http.Request) {
+		f.tagCalls.Add(1)
 		if f.fail.Load() {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -2258,9 +2260,36 @@ func testCatalogOverrideStaysFixed(t *testing.T) {
 	assert.True(t, e.c.cat.Load().fetched.IsZero())
 }
 
-// TestLiveCatalog checks the live Jupiter catalog: the market list waiting for the first fetch, the verified and xStocks merge, symbol clashes, failed and shrinking refreshes, the maximum age and the config override.
+// testFirstLoadRetriesSoon checks a failed first load is retried on a short backoff instead of the refresh interval, and once loaded the catalog waits the full interval.
+func testFirstLoadRetriesSoon(t *testing.T) {
+	e := newCatalogEnv(t)
+	e.c.cfg.CatalogRefresh = time.Hour
+	e.c.firstRetry, e.c.maxRetry = 5*time.Millisecond, 20*time.Millisecond
+	e.f.verified = manyTokens(3)
+	e.f.fail.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.c.RunCatalog(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	require.Eventually(t, func() bool { return e.f.tagCalls.Load() >= 3 }, 5*time.Second, time.Millisecond)
+	_, err := e.c.Markets(context.Background())
+	require.ErrorIs(t, err, venue.ErrMarketDataUnavailable)
+
+	e.f.fail.Store(false)
+	require.Eventually(t, func() bool { return !e.c.cat.Load().fetched.IsZero() }, 5*time.Second, time.Millisecond)
+	ms, err := e.c.Markets(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, ms, 3)
+	calls := e.f.tagCalls.Load()
+	time.Sleep(100 * time.Millisecond)
+	assert.Equal(t, calls, e.f.tagCalls.Load(), "a loaded catalog waits the full refresh interval")
+}
+
+// TestLiveCatalog checks the live Jupiter catalog: the market list waiting for the first fetch, quick retries of a failed first fetch, the verified and xStocks merge, symbol clashes, failed and shrinking refreshes, the maximum age and the config override.
 func TestLiveCatalog(t *testing.T) {
 	t.Run("list waits for live catalog", testListWaitsForLiveCatalog)
+	t.Run("first load retries soon", testFirstLoadRetriesSoon)
 	t.Run("verified and xstocks merge", testVerifiedAndXStocksMerge)
 	t.Run("missing figures are null", testMissingFiguresAreNull)
 	t.Run("symbol collision", testSymbolCollision)

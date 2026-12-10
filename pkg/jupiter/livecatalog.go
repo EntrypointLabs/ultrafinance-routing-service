@@ -1,7 +1,7 @@
 // Live token catalog: Jupiter-verified tokens plus every xStock, each checked against Jupiter's token data and
 // listed only with decimals, a price and liquidity. Symbols stay unique, with xStocks winning a clash.
-// RunCatalog refreshes it every JUPITER_CATALOG_REFRESH and keeps the last good list on a failed or shrinking refresh.
-// The rules are in docs/IMPLEMENTATION.md under Jupiter spot.
+// RunCatalog refreshes it every JUPITER_CATALOG_REFRESH, retrying a failed first load within a minute, and keeps the
+// last good list on a failed or shrinking refresh. The rules are in docs/IMPLEMENTATION.md under Jupiter spot.
 
 package jupiter
 
@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/EntrypointLabs/ultrafinance-kit/worker"
 	"go.uber.org/zap"
 
 	"github.com/EntrypointLabs/ultrafinance-routing-service/pkg/solana"
@@ -32,6 +33,12 @@ const (
 	maxXStockPages  = 50
 	xStockPageSize  = 100
 	maxShrinkPct    = 20
+)
+
+// These are the first and the longest wait between retries while the live catalog has never loaded.
+const (
+	firstLoadRetry    = 5 * time.Second
+	maxFirstLoadRetry = 60 * time.Second
 )
 
 // solanaNetwork is the xStocks network name of Solana deployments.
@@ -126,21 +133,27 @@ func (a xStockAsset) solanaMint() string {
 	return ""
 }
 
-// RunCatalog refreshes the live catalog now and then every JUPITER_CATALOG_REFRESH until ctx ends, logging failed refreshes; with JUPITER_TOKENS set the catalog is fixed and it returns at once.
+// RunCatalog refreshes the live catalog now and then every JUPITER_CATALOG_REFRESH until ctx ends, logging failed refreshes; until the first load succeeds it retries sooner, from firstRetry doubling up to maxRetry. With JUPITER_TOKENS set the catalog is fixed and it returns at once.
 func (c *Client) RunCatalog(ctx context.Context) {
 	if !c.cfg.live() {
 		return
 	}
-	tick := time.NewTicker(c.cfg.CatalogRefresh)
-	defer tick.Stop()
+	failures := 0
 	for {
 		if err := c.refreshCatalog(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("jupiter catalog refresh failed, keeping the last good list", zap.Error(err), zap.Time("lastGood", c.cat.Load().fetched))
 		}
+		wait := c.cfg.CatalogRefresh
+		if c.cat.Load().fetched.IsZero() {
+			failures++
+			wait = min(worker.Backoff(c.firstRetry, c.maxRetry, failures), wait)
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-tick.C:
+		case <-timer.C:
 		}
 	}
 }

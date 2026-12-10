@@ -67,6 +67,8 @@ type Client struct {
 	mids        MidSource
 	multipliers multiplierCache
 	issues      issueLog
+	firstRetry  time.Duration
+	maxRetry    time.Duration
 	now         func() time.Time
 }
 
@@ -75,7 +77,7 @@ func New(cfg Config, h venue.HTTP, sol *solana.Client, fees signer.SpotFeeSource
 	if mids == nil {
 		return nil, errors.New("jupiter: a mid price source is required to check quotes against a second price")
 	}
-	c := &Client{Recorded: venue.Recorded{Venue: venue.Jupiter}, cfg: cfg, fees: fees, mids: mids, log: log.With(zap.String("venue", string(venue.Jupiter))), now: time.Now}
+	c := &Client{Recorded: venue.Recorded{Venue: venue.Jupiter}, cfg: cfg, fees: fees, mids: mids, log: log.With(zap.String("venue", string(venue.Jupiter))), firstRetry: firstLoadRetry, maxRetry: maxFirstLoadRetry, now: time.Now}
 	c.api = newSwapAPI(c, cfg.SwapAPI)
 	if cfg.SwapAPI == SwapAPIV1 {
 		c.log.Warn("jupiter swap api v1 is deprecated and kept only as a fallback; set JUPITER_SWAP_API=v2")
