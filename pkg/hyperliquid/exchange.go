@@ -723,8 +723,29 @@ func (c *Client) modifiedOrder(a asset, o wireOrder, req venue.ModifyOrderReques
 	return w, nil
 }
 
-// ModifyOrder changes an open order's price, size or trigger price in place with Hyperliquid's batchModify, keeping its side, market, margin and our order ID; the wallet refuses a change that grows the order or moves it to another market or side while a builder fee is due.
-func (c *Client) ModifyOrder(ctx context.Context, req venue.ModifyOrderRequest) (venue.OrderResult, error) {
+// amendedOrder describes the new order of a change as a new order would be placed: a limit at its price, or a stop at its trigger with a limit price unless it trades at market.
+func amendedOrder(req venue.ModifyOrderRequest, w orderWire) venue.PlaceOrderRequest {
+	side := venue.Sell
+	if w.IsBuy {
+		side = venue.Buy
+	}
+	out := venue.PlaceOrderRequest{Account: req.Account, Symbol: req.Symbol, Side: side, Size: w.Size, ReduceOnly: w.ReduceOnly}
+	if t := w.OrderType.Trigger; t != nil {
+		out.Type, out.TriggerPrice = venue.StopOrder, t.TriggerPx
+		if !t.IsMarket {
+			out.Price = w.Price
+		}
+		return out
+	}
+	out.Type, out.Price = venue.LimitOrder, w.Price
+	if w.OrderType.Limit != nil {
+		out.TIF = tifFromWire(w.OrderType.Limit.Tif)
+	}
+	return out
+}
+
+// ModifyOrder changes an open order's price, size or trigger price in place with Hyperliquid's batchModify, keeping its side, market, margin and our order ID; admit checks the new order first, and the wallet refuses a change that grows the order or moves it to another market or side while a builder fee is due.
+func (c *Client) ModifyOrder(ctx context.Context, req venue.ModifyOrderRequest, admit venue.AdmitFunc) (venue.OrderResult, error) {
 	if req.Price == "" && req.Size == "" && req.TriggerPrice == "" {
 		return venue.OrderResult{}, fmt.Errorf("%w: give a new price, size or triggerPrice", venue.ErrInvalidOrder)
 	}
@@ -739,6 +760,11 @@ func (c *Client) ModifyOrder(ctx context.Context, req venue.ModifyOrderRequest) 
 	w, err := c.modifiedOrder(a, o, req)
 	if err != nil {
 		return venue.OrderResult{}, err
+	}
+	if admit != nil {
+		if err := admit(amendedOrder(req, w)); err != nil {
+			return venue.OrderResult{}, err
+		}
 	}
 	statuses, err := c.exchange(ctx, req.Account, batchModifyAction{Type: "batchModify", Modifies: []modifyWire{{Oid: o.Oid, Order: w}}}, 1)
 	if err != nil {

@@ -2112,16 +2112,23 @@ func TestRouteSpotBuy(t *testing.T) {
 	})
 }
 
-// changingClient is a fake venue that also changes orders in place, pays out claims and reports its capabilities.
+// changingClient is a fake venue that also changes orders in place, pays out claims and reports its capabilities; its open order is a buy limit of 1 at 100, reduce-only when closing is set.
 type changingClient struct {
 	*fakeClient
 	modified atomic.Int32
 	claimed  atomic.Int32
 	lastMod  venue.ModifyOrderRequest
+	closing  bool
+	amended  []venue.PlaceOrderRequest
 }
 
-// ModifyOrder counts the change and answers as if the order was replaced.
-func (f *changingClient) ModifyOrder(_ context.Context, r venue.ModifyOrderRequest) (venue.OrderResult, error) {
+// ModifyOrder records the open order as it would stand after the change, lets admit refuse it, then counts the change and answers as if the order was replaced.
+func (f *changingClient) ModifyOrder(_ context.Context, r venue.ModifyOrderRequest, admit venue.AdmitFunc) (venue.OrderResult, error) {
+	amended := venue.PlaceOrderRequest{Account: r.Account, Symbol: r.Symbol, Side: venue.Buy, Type: venue.LimitOrder, Size: cmp.Or(r.Size, "1"), Price: cmp.Or(r.Price, "100"), ReduceOnly: f.closing}
+	f.amended = append(f.amended, amended)
+	if err := admit(amended); err != nil {
+		return venue.OrderResult{}, err
+	}
 	f.modified.Add(1)
 	f.lastMod = r
 	return venue.OrderResult{Venue: f.name, Symbol: r.Symbol, OrderID: r.OrderID, Status: venue.StatusOpen}, nil
@@ -2483,6 +2490,83 @@ func TestTradingPolicy(t *testing.T) {
 		allowed(t, srv, fc, freeAgent, orderFor("acct1", "buy", ""))
 		assert.Zero(t, fc.marketReads.Load(), "an order nothing restricts needs no market read")
 		assert.Zero(t, fc.priced.Load())
+	})
+}
+
+// TestModifyPolicy checks an API key's order change passes the same trading policy and agent allowances as a new order, on the order as it would stand: the same 403 codes, kept for a replay rather than run again, nothing sent or counted when refused, and a change that only closes a position checked for the agent's channel alone.
+func TestModifyPolicy(t *testing.T) {
+	setup := func(t *testing.T) (*testServer, *changingClient) {
+		t.Helper()
+		cc := &changingClient{fakeClient: &fakeClient{name: venue.Phoenix, kind: venue.Perp}}
+		return newStoreServer(t, cc.fakeClient, cc), cc
+	}
+	keyNo := 0
+	modify := func(t *testing.T, srv *testServer, token, body string) (*http.Response, string) {
+		t.Helper()
+		keyNo++
+		return doAs(t, srv, token, http.MethodPatch, "/v1/phoenix/orders", "modify-"+strconv.Itoa(keyNo), body)
+	}
+	change := func(account, symbol, fields string) string {
+		return `{"account":"` + account + `","symbol":"` + symbol + `","orderId":"7"` + fields + `}`
+	}
+
+	t.Run("agent per-order limit", func(t *testing.T) {
+		srv, cc := setup(t)
+		over := change("acct1", "BTC-USD", `,"size":"0.6"`)
+		resp, out := doAs(t, srv, orderAgent, http.MethodPatch, "/v1/phoenix/orders", "modify-over", over)
+		requireCode(t, resp, out, http.StatusForbidden, httpapi.CodeAgentOrderLimitExceeded)
+		assert.Equal(t, "this order needs 60.00 USD but the agent may move at most 50.00 USD per order", decodeError(t, out).Error.Message)
+		assert.Empty(t, resp.Header.Get(httperror.TransientHeader), "a policy refusal is not transient")
+		resp, again := doAs(t, srv, orderAgent, http.MethodPatch, "/v1/phoenix/orders", "modify-over", over)
+		requireCode(t, resp, again, http.StatusForbidden, httpapi.CodeAgentOrderLimitExceeded)
+		assert.Equal(t, "true", resp.Header.Get(middleware.IdempotencyReplayedHeader), "a policy refusal is stored and replayed")
+		assert.Len(t, cc.amended, 1, "the replay never reaches the venue")
+		resp, out = modify(t, srv, orderAgent, change("acct1", "BTC-USD", `,"price":"60"`))
+		requireCode(t, resp, out, http.StatusForbidden, httpapi.CodeAgentOrderLimitExceeded)
+		assert.Zero(t, cc.modified.Load(), "a refused change is never sent")
+		assert.Empty(t, agentSpend(t, srv, orderAgentID).Items, "a change counts nothing against the day")
+
+		resp, out = modify(t, srv, orderAgent, change("acct1", "BTC-USD", `,"size":"0.5"`))
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		assert.Equal(t, venue.PlaceOrderRequest{Account: "acct1", Symbol: "BTC-USD", Side: venue.Buy, Type: venue.LimitOrder, Size: "0.5", Price: "100"}, cc.amended[len(cc.amended)-1])
+		assert.EqualValues(t, 1, cc.modified.Load())
+		assert.Empty(t, agentSpend(t, srv, orderAgentID).Items, "an allowed change counts nothing against the day")
+	})
+
+	t.Run("agent allowances and customer policy", func(t *testing.T) {
+		srv, cc := setup(t)
+		for _, tc := range []struct {
+			token, body, code string
+		}{
+			{marketAgent, change("acct1", "BTC-USD", `,"price":"101"`), httpapi.CodeAgentMarketNotAllowed},
+			{mcpAgent, change("acct1", "BTC-USD", `,"price":"101"`), apikey.CodeAgentAccessDenied},
+			{liveKey, change("noperps", "BTC-USD", `,"price":"101"`), httpapi.CodeProductNotAllowedForTier},
+			{liveKey, change("blocked", "BTC-USD", `,"price":"101"`), httpapi.CodeRegionBlocked},
+			{liveKey, change("pinned", "BTC-USD", `,"price":"101"`), httpapi.CodeVenuePinned},
+		} {
+			resp, out := modify(t, srv, tc.token, tc.body)
+			requireCode(t, resp, out, http.StatusForbidden, tc.code)
+		}
+		assert.Zero(t, cc.modified.Load())
+		resp, out := modify(t, srv, marketAgent, change("acct1", "ETH-USD", `,"price":"101"`))
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		resp, out = modify(t, srv, srv.token, change("acct1", "BTC-USD", `,"size":"1000"`))
+		require.Equal(t, http.StatusOK, resp.StatusCode, "login tokens are not checked: "+out)
+		assert.EqualValues(t, 2, cc.modified.Load())
+	})
+
+	t.Run("closing orders pass all but the channel", func(t *testing.T) {
+		srv, cc := setup(t)
+		cc.closing = true
+		for _, token := range []string{marketAgent, orderAgent} {
+			resp, out := modify(t, srv, token, change("acct1", "BTC-USD", `,"size":"5"`))
+			require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		}
+		resp, out := modify(t, srv, liveKey, change("blocked", "BTC-USD", `,"size":"5"`))
+		require.Equal(t, http.StatusOK, resp.StatusCode, out)
+		resp, out = modify(t, srv, mcpAgent, change("acct1", "BTC-USD", `,"size":"5"`))
+		requireCode(t, resp, out, http.StatusForbidden, apikey.CodeAgentAccessDenied)
+		assert.EqualValues(t, 3, cc.modified.Load())
 	})
 }
 

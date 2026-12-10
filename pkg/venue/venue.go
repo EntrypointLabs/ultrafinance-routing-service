@@ -323,9 +323,12 @@ type ModifyOrderRequest struct {
 	TriggerPrice string `json:"triggerPrice,omitempty"`
 }
 
-// Modifier is a venue that changes an open order in place, as one action at the venue.
+// AdmitFunc checks an open order as it would stand after a change, as a new order, and refuses the change with its error before anything is sent.
+type AdmitFunc func(amended PlaceOrderRequest) error
+
+// Modifier is a venue that changes an open order in place, as one action at the venue, after admit passes the order as it would stand.
 type Modifier interface {
-	ModifyOrder(ctx context.Context, req ModifyOrderRequest) (OrderResult, error)
+	ModifyOrder(ctx context.Context, req ModifyOrderRequest, admit AdmitFunc) (OrderResult, error)
 }
 
 // ClaimRequest names the resolved prediction position whose payout an account claims, by its outcome symbol.

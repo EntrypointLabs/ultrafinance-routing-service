@@ -3,6 +3,7 @@ package hyperliquid
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -783,26 +784,43 @@ func TestOrderValidation(t *testing.T) {
 	t.Run("modify replaces an open order in place", func(t *testing.T) {
 		c, f := newRESTClient(t)
 		ctx := context.Background()
-		_, err := c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7"})
+		_, err := c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7"}, nil)
 		require.ErrorIs(t, err, venue.ErrInvalidOrder)
-		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "999", Price: "3150"})
+		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "999", Price: "3150"}, nil)
 		require.ErrorIs(t, err, venue.ErrNotFound)
-		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7", TriggerPrice: "3150"})
+		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7", TriggerPrice: "3150"}, nil)
 		require.ErrorIs(t, err, venue.ErrInvalidOrder)
 		require.Empty(t, f.exchange)
 
-		res, err := c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7", Price: "3150"})
+		var amended []venue.PlaceOrderRequest
+		refuse := errors.New("refused by policy")
+		admit := func(err error) venue.AdmitFunc {
+			return func(r venue.PlaceOrderRequest) error {
+				amended = append(amended, r)
+				return err
+			}
+		}
+		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7", Size: "2", Price: "3150"}, admit(refuse))
+		require.ErrorIs(t, err, refuse)
+		require.Empty(t, f.exchange, "a change admit refuses is never sent")
+		require.Equal(t, []venue.PlaceOrderRequest{{Account: "0xabc", Symbol: "ETH", Side: venue.Sell, Type: venue.LimitOrder, Size: "2", Price: "3150", TIF: venue.GTC}}, amended)
+
+		res, err := c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "ETH", OrderID: "7", Price: "3150"}, admit(nil))
 		require.NoError(t, err)
 		require.Equal(t, "92", res.OrderID)
 		require.Equal(t, map[string]any{"type": "batchModify", "modifies": []any{map[string]any{"oid": float64(7), "order": map[string]any{
 			"a": float64(1), "b": false, "p": "3150", "s": "0.3", "r": false, "t": map[string]any{"limit": map[string]any{"tif": "Gtc"}},
 		}}}}, f.exchange[0]["action"])
+		require.Equal(t, venue.PlaceOrderRequest{Account: "0xabc", Symbol: "ETH", Side: venue.Sell, Type: venue.LimitOrder, Size: "0.3", Price: "3150", TIF: venue.GTC}, amended[1])
 
-		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "xyz:TSLA", OrderID: "91", TriggerPrice: "330"})
+		_, err = c.ModifyOrder(ctx, venue.ModifyOrderRequest{Account: "0xabc", Symbol: "xyz:TSLA", OrderID: "91", TriggerPrice: "330"}, admit(nil))
 		require.NoError(t, err)
 		o := f.exchange[1]["action"].(map[string]any)["modifies"].([]any)[0].(map[string]any)["order"].(map[string]any)
 		require.Equal(t, float64(110000), o["a"])
 		require.Equal(t, map[string]any{"trigger": map[string]any{"isMarket": true, "triggerPx": "330", "tpsl": "sl"}}, o["t"])
+		require.Equal(t, venue.StopOrder, amended[2].Type)
+		require.Equal(t, "330", amended[2].TriggerPrice)
+		require.Empty(t, amended[2].Price, "a stop market keeps no limit price, as a new stop market order names none")
 	})
 
 	t.Run("quote exact and deep book", func(t *testing.T) {

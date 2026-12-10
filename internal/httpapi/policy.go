@@ -1,5 +1,5 @@
-// Holds the trading policy check that quotes and new orders from API keys go through before anything is priced or
-// sent: the channel an agent's keys may be used on, the markets an agent may open orders in, the products the
+// Holds the trading policy check that quotes, new orders and order changes from API keys go through before anything
+// is priced or sent: the channel an agent's keys may be used on, the markets an agent may open orders in, the products the
 // customer's tier allows, blocked countries, venue pins and leverage caps. Orders that only close a position skip
 // everything but the channel rule, so a customer can always exit. Login token callers are not checked.
 

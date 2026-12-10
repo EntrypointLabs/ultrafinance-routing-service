@@ -1,6 +1,7 @@
 // Routes that change an open order in place and claim a resolved prediction payout. Only venues whose client
 // implements venue.Modifier (today Hyperliquid) or venue.Claimer (today jupiter_pm) serve them; others answer 501.
-// Each is a write behind the shared Idempotency guard and authorized like the other account routes.
+// Each is a write behind the shared Idempotency guard and authorized like the other account routes; a change passes
+// the new order trading policy on the order as it would stand.
 
 package httpapi
 
@@ -19,7 +20,7 @@ type ClaimRequest struct {
 	Symbol string `json:"symbol" example:"POLY-123:YES"`
 }
 
-// modifyOrder changes an open order's price, size or trigger price in place on the venue.
+// modifyOrder changes an open order's price, size or trigger price in place on the venue; an API key's change passes the same trading policy and agent allowances as a new order, checked on the order as it would stand.
 // @Summary Modify an order
 // @Description Changes an open order in place, keeping its side and market.
 // @Description
@@ -33,6 +34,7 @@ type ClaimRequest struct {
 // @Description - Only Hyperliquid supports this. Other venues answer `501` `unsupported`; cancel and place a new order there.
 // @Description - `triggerPrice` applies to stop, take profit and stop loss orders only.
 // @Description - When the business charges a builder fee, the new size may not be larger than the open size.
+// @Description - An API key's change passes the same trading policy and agent allowances as `POST /v1/{venue}/orders`, checked on the order as it would stand after the change, before anything is sent. It answers the same `403` codes, such as `agent_order_limit_exceeded` when the new size times the new price is above the agent's per-order limit. A change that only shrinks a position (`reduceOnly`) passes every rule but the agent's channel. A change is not counted against the agent's daily limit; the order was counted when it was placed.
 // @Description - Send an `Idempotency-Key` header. A replay returns the stored response with `Idempotent-Replayed: true`.
 // @Description - A `202` with code `outcome_unknown` means the venue got the request but the result is unclear. Check the account before you retry.
 // @Description - Needs `trading:write`. Test keys answer `403` `test_key_read_only`.
@@ -48,7 +50,7 @@ type ClaimRequest struct {
 // @Success 202 {object} httperror.Response "Submitted but outcome unknown (code outcome_unknown); reconcile before retrying"
 // @Failure 400 {object} httperror.Response "Invalid input"
 // @Failure 401 {object} map[string]string "Missing or invalid token: {"error":"unauthorized"}; an unknown, expired or revoked API key answers code invalid_api_key"
-// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, and agent_access_denied for an agent key on a channel its agent may not use"
+// @Failure 403 {object} httperror.Response "Caller may not act on this account, the API key lacks trading:write (insufficient_scope) or is a test key (test_key_read_only); also ip_not_allowed or origin_not_allowed for a key used from elsewhere, or a trading policy or agent allowance refuses the changed order (agent_access_denied, agent_market_not_allowed, product_not_allowed_for_tier, region_blocked, venue_pinned, leverage_cap_exceeded, agent_leverage_exceeded, agent_order_limit_exceeded)"
 // @Failure 404 {object} httperror.Response "Venue, market or order not found"
 // @Failure 409 {object} httperror.Response "A request with the same Idempotency-Key is still running"
 // @Failure 413 {object} httperror.Response "Request body too large"
@@ -79,7 +81,10 @@ func (a *API) modifyOrder(c *gin.Context) {
 		if !ok {
 			return venue.OrderResult{}, errors.Join(venue.ErrUnsupported, errors.New("venue cannot change an open order; cancel it and place a new one"))
 		}
-		return m.ModifyOrder(ctx, req)
+		return m.ModifyOrder(ctx, req, func(amended venue.PlaceOrderRequest) error {
+			_, err := a.priceOrder(ctx, vc, c, amended)
+			return err
+		})
 	})(c)
 }
 

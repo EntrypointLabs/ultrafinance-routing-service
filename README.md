@@ -137,7 +137,7 @@ Swaps go through Jupiter's Swap V2 router path by default (`JUPITER_SWAP_API=v2`
 
 On Jupiter prediction markets (`jupiter_pm`), markets have World's shape: each binary market is a `<marketId>:YES` and a `<marketId>:NO` outcome priced in USDC, with `extra.eventId`, `extra.eventTitle` and `extra.marketTitle` to group questions under events. `GET /markets` lists the `JUPITER_PM_MAX_CATALOG_EVENTS` busiest Polymarket events; any other market is still readable and tradable by symbol. A buy `size` is USDC to deposit (Jupiter's minimum is $5), a sell `size` is contracts sold from the account's position; only market orders. Quotes need `account`, because Jupiter builds the order to price it. The transaction only opens an order account that Jupiter's keepers fill later, so a confirmed order returns `status: open` with `orderId` set to the order account, and it shows in open orders until filled. `POST /accounts/{account}/claim` pays out a winning position once its market resolves. Cancels, trades and candles return `501` (Jupiter's API has no cancel). Order history and fills are the fills the wallet service booked. Endpoints, checks and the on-chain addresses are in `docs/IMPLEMENTATION.md`.
 
-On Hyperliquid, `leverage` on an order (a whole number up to the market's maximum) is set on the account's position in that market first, keeping cross or isolated margin; nothing extra is sent when it already matches. `type: stop` with `triggerPrice` places a stop (a stop limit with `price`, a stop market without), and `PATCH /orders` changes an open order's price, size or trigger price in place. Builder-deployed perps such as `xyz:TSLA` are listed and traded by that symbol.
+On Hyperliquid, `leverage` on an order (a whole number up to the market's maximum) is set on the account's position in that market first, keeping cross or isolated margin; nothing extra is sent when it already matches. `type: stop` with `triggerPrice` places a stop (a stop limit with `price`, a stop market without), and `PATCH /orders` changes an open order's price, size or trigger price in place; an API key's change passes the same checks as a new order (below). Builder-deployed perps such as `xyz:TSLA` are listed and traded by that symbol.
 
 #### Market Listing
 
@@ -192,7 +192,7 @@ Jupiter, Jupiter prediction market (venue `jupiter_pm`), World and Phoenix trans
 
 ##### Trading Policy and Agent Allowances
 
-A quote or a new order sent with an API key is checked before anything is priced, counted or sent. The customer's side comes with the wallet's account answer above (`tier`, `country` and `trading`, cached with it); the agent's side comes with the key check (`agent_order_limit_usd`, `agent_max_leverage`, `agent_allowed_markets`, `agent_access`). A wallet or vendoring answer without these fields means no policy. Login tokens are not checked.
+A quote, a new order or an order change (`PATCH /orders`) sent with an API key is checked before anything is priced, counted or sent. A change is checked on the order as it would stand afterwards, its new size and price, as if it were placed new. The customer's side comes with the wallet's account answer above (`tier`, `country` and `trading`, cached with it); the agent's side comes with the key check (`agent_order_limit_usd`, `agent_max_leverage`, `agent_allowed_markets`, `agent_access`). A wallet or vendoring answer without these fields means no policy. Login tokens are not checked.
 
 An order that only closes a position, `reduceOnly` or a sell of spot or prediction shares, skips every rule except the agent's channel, so a customer can always exit. The checks run in this order:
 
@@ -205,10 +205,10 @@ An order that only closes a position, `reduceOnly` or a sell of spot or predicti
 | `403` | `venue_pinned` | perps, or spot, are pinned to another venue; the message names it |
 | `403` | `leverage_cap_exceeded` | a perp order's leverage is above the lowest of the customer's cap, the cap of the market's asset class (the venue's own class in `extra.assetClass` when it names one, else read from the symbol) and the venue's own maximum |
 | `403` | `agent_leverage_exceeded` | a perp order's leverage is above the agent's |
-| `403` | `agent_order_limit_exceeded` | orders only: the order is priced above the agent's per-order limit |
-| `403` | `agent_daily_limit_exceeded` | orders only: the order would take the agent's UTC day past its daily limit |
+| `403` | `agent_order_limit_exceeded` | orders and changes only: the order, or the changed order, is priced above the agent's per-order limit |
+| `403` | `agent_daily_limit_exceeded` | new orders only: the order would take the agent's UTC day past its daily limit; a change is not counted again |
 
-A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit and the daily limit.
+A call counts as made through MCP when it carries `X-UF-Channel-Token`, a service token for `AUTH_AUDIENCE` from one of `AUTH_SERVICE_ISSUERS`; the vendoring service's MCP tools send it, and an invalid one counts as absent. A Phoenix order that names no `leverage` is sent at `PHOENIX_MAX_LEVERAGE` (or the market's maximum when that is lower), so that figure is what the caps are checked against. Hyperliquid orders cannot name leverage; the wallet enforces the account's leverage when it signs. An order is priced in USD once, by its venue, and the same figure is used for the per-order limit and the daily limit. These refusals are not transient: a retry with the same `Idempotency-Key` replays the stored `403`.
 
 ##### Copied Orders
 
